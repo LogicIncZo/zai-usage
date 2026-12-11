@@ -1746,7 +1746,8 @@ export function checkDecision(limits: any[], window: string, minPctLeft: number)
   const left = Math.max(0, 100 - win.percentage);
   return {
     ok: left >= minPctLeft, missing: false, window: win.id, left, used: win.percentage,
-    kind: win.kind, remaining: win.remaining ?? undefined, callsLeft: win.remaining ?? undefined,
+    kind: win.kind, remaining: win.remaining ?? undefined,
+    callsLeft: win.kind === "calls" ? win.remaining ?? undefined : undefined,
     nextResetTime: win.nextResetTime ?? undefined,
   };
 }
