@@ -1,6 +1,6 @@
 {
   "name": "zai-usage",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "Terminal CLI for Z.ai GLM Coding Plan usage — V3 credit windows, rolling-window model usage, reset cards, Credits Packs, daily billing insights",
   "type": "module",
   "bin": {

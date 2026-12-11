@@ -15,7 +15,7 @@ const KEY = cleanKey(KEY_SOURCE ? process.env[KEY_SOURCE] : undefined);
 
 const BASE = "https://api.z.ai/api/monitor/usage";
 const BOOSTER = "https://api.z.ai/api/biz/boosterPack";
-export const VERSION = "0.9.3";
+export const VERSION = "0.9.4";
 const args = process.argv.slice(2);
 const jsonOut = args.includes("--json");
 const DEMO = args.includes("--demo");
@@ -56,6 +56,15 @@ export function keyCandidates(env: NodeJS.ProcessEnv = process.env): Array<{ nam
   return out;
 }
 const TRIED = new Set<string>();
+
+// Short, non-reversible id for a key so a user can tell two keys apart in a
+// terminal or a support thread without ever printing the secret.
+export function keyFingerprint(key: string | undefined): string {
+  if (!key) return "—";
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
 
 // Display timezone: --tz <IANA zone> wins, else system local, else UTC.
 // (The Z.ai API itself always speaks UTC+8 — that is protocol, not presentation.)
@@ -336,12 +345,23 @@ async function apiFetch(url: string, opts: { quiet?: boolean } = {}): Promise<{ 
     const next = KEY_ENV_EXPLICIT ? undefined : keyCandidates().find((c) => !TRIED.has(c.key) && c.key !== ACTIVE_KEY);
     if (!next) {
       if (!opts.quiet) {
-        console.error(`API error (${res.status}${body?.code ? `/${body.code}` : ""}): ${body?.msg || "unknown"}${API_HINTS[code] ? `\n  ${API_HINTS[code]}` : ""}`);
+        const cands = keyCandidates();
+        const tried = [...new Set([...TRIED, ACTIVE_KEY].filter(Boolean).map((k) => keyFingerprint(k!)))];
+        const hint = (code === 1000 || code === 401)
+          ? (cands.length > 1
+            ? `all ${cands.length} keys in env rejected (${tried.join(", ")}) — \`zai-usage keys\` shows each var's status`
+            : `API key rejected — check ${ACTIVE_SOURCE || "GLM_API_KEY"} (must be a Coding Plan key, not a platform key).`)
+          : API_HINTS[code];
+        console.error(`API error (${res.status}${body?.code ? `/${body.code}` : ""}): ${body?.msg || "unknown"}${hint ? `\n  ${hint}` : ""}`);
+        if (code === 1000 || code === 401) {
+          console.error(dim(`  a key exported in an older shell wins over Settings — open a new terminal after updating it`));
+        }
+        if (body?.code === 1000) console.error(dim("  a fresh Z.ai key must be exported in THIS shell — a new terminal picks up Settings → Advanced"));
       }
       return { status: res.status, body, raw };
     }
     TRIED.add(ACTIVE_KEY!);
-    rejected.push(ACTIVE_SOURCE || "key");
+    rejected.push(`${ACTIVE_SOURCE || "key"}(${keyFingerprint(ACTIVE_KEY)})`);
     ACTIVE_KEY = next.key;
     ACTIVE_SOURCE = next.name;
   }
@@ -1791,6 +1811,7 @@ Modes:
   credits              Credits Packs (alias: packs): balance, active/history orders, prices
   export               normalized ledger: --csv (default) | --jsonl, --out FILE
   compare              lifetime benefits across two keys (--key2-env NAME)
+  keys                 which env vars hold a key, their fingerprints, and live verdicts
 
 Flags:
   --json               machine-readable output (any mode)
@@ -1836,6 +1857,48 @@ export function checkDecision(limits: any[], window: string, minPctLeft: number)
     callsLeft: win.kind === "calls" ? win.remaining ?? undefined : undefined,
     nextResetTime: win.nextResetTime ?? undefined,
   };
+}
+
+// `keys`: which env vars hold a key, what each fingerprint is, and whether the
+// API accepts it. This is the answer to "I pasted a Coding Plan key — why 1000?"
+async function probeKey(key: string): Promise<{ verdict: string; plan?: string }> {
+  try {
+    const res = await fetch(`${BASE}/quota/limit`, { headers: { Authorization: `Bearer ${key}` } });
+    const body: any = await res.json().catch(() => null);
+    const code = Number(body?.code);
+    if (body?.success) return { verdict: "ok", plan: planLabel(body.data) };
+    if (code === 500) return { verdict: "no plan on this key" };
+    if (code === 401 || code === 403 || code === 1000 || res.status === 401 || res.status === 403) return { verdict: "rejected" };
+    return { verdict: `error ${code || res.status}` };
+  } catch (e: any) {
+    return { verdict: `network: ${e?.message || e}` };
+  }
+}
+
+async function runKeys(): Promise<number> {
+  const explicit = (() => { const i = args.indexOf("--key-env"); return i > -1 ? args[i + 1] : null; })();
+  const cands = keyCandidates();
+  if (!cands.length) {
+    console.log("No key in env. Set GLM_API_KEY (Settings > Advanced), then open a new shell.");
+    return 1;
+  }
+  console.log(bold(`KEYS  (${cands.length} in env · probed against api/monitor/usage/quota/limit)`));
+  let best = "";
+  for (const c of cands) {
+    const { verdict, plan } = await probeKey(c.key);
+    const active = c.key === ACTIVE_KEY ? " *" : "";
+    const note = plan ? `${verdict} · plan ${plan}` : verdict;
+    console.log(`  ${c.name.padEnd(14)} ${keyFingerprint(c.key)}  ${verdict === "ok" ? `\x1b[32m${note}\x1b[0m` : note}${active}`);
+    if (verdict === "ok" && !best) best = c.name;
+  }
+  if (explicit) console.log(dim(`  --key-env ${explicit} wins over all of the above.`));
+  if (!best) {
+    console.log(dim("\n  No accepted key. Keys live in Settings > Advanced; a terminal opened before the"));
+    console.log(dim("  key changed keeps the old value — open a new shell or run `exec zsh`."));
+    return 1;
+  }
+  console.log(dim(`\n  zai-usage uses ${best}${ACTIVE_SOURCE && ACTIVE_SOURCE !== best ? ` (active: ${ACTIVE_SOURCE})` : ""}.`));
+  return 0;
 }
 
 async function runCheck() {
@@ -2095,6 +2158,8 @@ export async function main() {
     await getExport();
   } else if (args[0] === "compare") {
     await getCompare();
+  } else if (args[0] === "keys") {
+    process.exit(await runKeys());
   } else if (args[0] === "check") {
     await runCheck();
   } else {

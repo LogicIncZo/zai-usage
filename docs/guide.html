@@ -33,6 +33,7 @@
 <a href="#compare">compare</a> ·
 <a href="#export">export</a> ·
 <a href="#check">check</a> ·
+<a href="#keys">keys</a> ·
 <a href="#update">self-update</a> ·
 <a href="#privacy">AI coach &amp; privacy</a> ·
 <a href="#endpoints">API &amp; quirks</a></p>
@@ -171,6 +172,15 @@ zai-usage export 2026-08 --csv -o aug.csv</code></pre>
 <pre><code>zai-usage check --window 5h --min 20
 zai-usage check --window monthly-tools --min 50 --json</code></pre>
 <p>Exit <code>0</code> if the window's usage is at or above <code>--min%</code> (fine to continue), <code>1</code> if below (headroom left), <code>2</code> on API error. Built for cron/agents: "if the 5-hour window is ≥80% used, switch to local tools."</p>
+
+<h2 id="keys">keys — which key is it using</h2>
+<p>Probes every env var that can hold a key (<code>GLM_API_KEY</code>, <code>ZAI_API_KEY</code>, <code>Z_AI_API_KEY</code>) against the quota endpoint and prints a fingerprint (first 8 hex of SHA-256), the plan it maps to, and the verdict. A stale key exported in an old shell wins over Settings, so this is the first thing to run when auth fails.</p>
+<pre><code>$ zai-usage keys
+KEYS  (2 in env · probed against api/monitor/usage/quota/limit)
+  GLM_API_KEY    462e2751  ok · plan LITE *
+  ZAI_API_KEY    9c38a1ec  rejected
+
+  zai-usage uses GLM_API_KEY.</code></pre>
 
 <h2 id="update">self-update</h2>
 <p>On start the script checks the latest GitHub release through a 12-hour cache and a 2-second network budget. If the running file is a <strong>standalone install</strong> (literally named <code>zai-usage</code>, as <code>install.sh</code> creates), it downloads the pinned tag, verifies the embedded version marker, and atomically replaces itself — one dim line, then normal output. The rewrite only happens on a TTY: piped, <code>--json</code>, and agent runs never fetch and are never rewritten mid-pipeline — at most they reuse a cached answer for one stderr line.</p>

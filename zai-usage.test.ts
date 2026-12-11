@@ -9,7 +9,7 @@ import {
   creditPackState, creditPackProducts, creditPackLine, runwayDetails,
   demoCreditPacks, demoCreditPackProducts, windowBarLine, quotaTitle,
   cleanKey, keyCandidates, extractCustomerId, parseSemver, isNewerVersion, updateCheckFresh, extractSourceVersion,
-  updateNotice, updateCachePath } from "./zai-usage.ts";
+  updateNotice, updateCachePath, keyFingerprint, keyCandidates } from "./zai-usage.ts";
 
 describe("humanTokens", () => {
   test("formats by magnitude", () => {
@@ -686,6 +686,19 @@ describe("key hygiene", () => {
   test("empty and undefined become undefined", () => {
     expect(cleanKey("   ")).toBeUndefined();
     expect(cleanKey(undefined)).toBeUndefined();
+  });
+});
+
+describe("keys", () => {
+  test("fingerprint is a stable 8-hex digest", () => {
+    expect(keyFingerprint("abc")).toMatch(/^[0-9a-f]{8}$/);
+    expect(keyFingerprint("abc")).toBe(keyFingerprint("abc"));
+    expect(keyFingerprint("abc")).not.toBe(keyFingerprint("abd"));
+  });
+  test("candidates de-duplicate and drop blanks", () => {
+    const c = keyCandidates({ GLM_API_KEY: " k1 ", ZAI_API_KEY: "k1", Z_AI_API_KEY: "k2" } as any);
+    expect(c.map((x) => x.name)).toEqual(["GLM_API_KEY", "Z_AI_API_KEY"]);
+    expect(keyCandidates({} as any)).toEqual([]);
   });
 });
 

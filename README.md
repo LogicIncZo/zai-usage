@@ -197,11 +197,11 @@ Rules it follows:
 - **TTY only for the rewrite.** Piped/`--json`/agent runs never fetch and are
   never rewritten mid-pipeline; at most they reuse a cached answer for one line
   on stderr.
-- **Git checkouts and npm/bun installs are left alone** — it prints the right
-  command instead (`git pull`, `npm i -g zai-usage@latest`).
-- **Skips** git checkouts entirely (the dev copy updates with `git pull`), plus
-  `--demo`, `--help`, `--version`, `--update`, and anything with `CI` set
-  (the first four do their own check; CI must never have its install rewritten).
+- **Git checkouts are silent** — a dev copy updates with `git pull`; the start
+  check stays out of the way entirely. `--update` still explains this if asked.
+- **npm/bun installs get the notice, not the rewrite** (`npm i -g zai-usage@latest`).
+- **Skips** `--demo`, `--help`, `--version`, `--update`, and anything with `CI`
+  set (the first four do their own check; CI must never have its install rewritten).
 
 Manual controls:
 
@@ -323,7 +323,7 @@ plan deduction) — chart real spend and "what this would cost retail" side by s
 ### Tests
 
 ```bash
-bun test        # 87 unit tests — no API key needed (pure functions + demo fixtures)
+bun test        # 89 unit tests — no API key needed (pure functions + demo fixtures)
 ```
 
 ## What it reports
@@ -357,6 +357,8 @@ bun test        # 87 unit tests — no API key needed (pure functions + demo fix
 Auth: `Authorization: Bearer <api-key>` — the same key Z.ai issues for the GLM Coding Plan.
 
 ## Quirks
+
+- A key exported in your shell's rc (or an old terminal session) **wins over** the one in Zo Settings → Advanced. When auth fails, run `zai-usage keys` — it fingerprints every key in your env (`GLM_API_KEY`, `ZAI_API_KEY`, `Z_AI_API_KEY`) and probes each one live. The CLI also rotates past rejected keys automatically, so one dead variable does not sink the run.
 
 - Request timestamps and bucket labels are **Asia/Shanghai (UTC+8)**, not UTC. Reset times display in your local timezone (`TZ` / `--tz`).
 - `model-usage` rejects spans longer than **31 days** — chunk longer ranges yourself.
