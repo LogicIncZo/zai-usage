@@ -199,13 +199,13 @@ Rules it follows:
   on stderr.
 - **Git checkouts and npm/bun installs are left alone** — it prints the right
   command instead (`git pull`, `npm i -g zai-usage@latest`).
-- **Skips** `--demo`, `--help`, `--version`, and `--update` runs (the latter does its
-  own check).
+- **Skips** `--demo`, `--help`, `--version`, `--update`, and anything with `CI` set
+  (the first four do their own check; CI must never have its install rewritten).
 
 Manual controls:
 
 ```bash
-zai-usage --update            # check + install now
+zai-usage update              # check + install now (alias: --update)
 zai-usage --update --check    # report only (exit 0 even when an update exists)
 zai-usage --update --json     # { current, latest, updateAvailable }
 zai-usage --no-update         # skip the start-up check for this run

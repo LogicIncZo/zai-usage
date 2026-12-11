@@ -15,7 +15,7 @@ const KEY = cleanKey(KEY_SOURCE ? process.env[KEY_SOURCE] : undefined);
 
 const BASE = "https://api.z.ai/api/monitor/usage";
 const BOOSTER = "https://api.z.ai/api/biz/boosterPack";
-export const VERSION = "0.9.1";
+export const VERSION = "0.9.2";
 const args = process.argv.slice(2);
 const jsonOut = args.includes("--json");
 const DEMO = args.includes("--demo");
@@ -1738,7 +1738,8 @@ Flags:
   --min <pct>          check threshold, percent left required (default: 10)
   --team               Team plan: reset cards use targetType=TEAM
   --target <PERSONAL|TEAM>  explicit reset-card target type
-  --update             self-update from the latest GitHub release (--check: report only)
+  update               self-update from the latest GitHub release (alias: --update)
+  --update --check     report only; --update --json prints {current, latest, updateAvailable}
   --no-update          skip the start-up update check (also ZAI_USAGE_NO_UPDATE=1)
   --version            print version
   --help               this text
@@ -1975,6 +1976,7 @@ async function runUpdate(checkOnly: boolean): Promise<number> {
 // one-line notice so agent stdout stays clean and nothing rewrites mid-pipeline.
 async function maybeSelfUpdate(): Promise<void> {
   if (NO_UPDATE_CHECK || DEMO || jsonOut || EXPLICIT_OPTS) return;
+  if (process.env.CI) return; // never rewrite the binary under CI
   const cached = readUpdateCache();
   let info = cached && updateCheckFresh(cached.checkedAt) ? cached : null;
   if (!info) {
@@ -1994,7 +1996,7 @@ async function maybeSelfUpdate(): Promise<void> {
 export async function main() {
   if (args.includes("--help") || args.includes("-h")) { printHelp(); return; }
   if (args.includes("--version") || args.includes("-v")) { console.log(VERSION); return; }
-  if (args.includes("--update")) {
+  if (args.includes("--update") || args[0] === "update") {
     process.exit(await runUpdate(args.includes("--check")));
   }
   await maybeSelfUpdate();
