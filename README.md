@@ -7,11 +7,11 @@
 ![Bun](https://img.shields.io/badge/runtime-bun-f472b6?logo=bun)
 ![deps](https://img.shields.io/badge/dependencies-zero-brightgreen)
 
-Terminal CLI for the Z.ai GLM Coding Plan: quota windows, rolling-window model usage, and reset-pack inventory — in one colored ASCII view.
+Terminal CLI for the Z.ai GLM Coding Plan: V3 credit windows, rolling-window model usage, reset cards and Credits Pack inventory — in one colored ASCII view.
 
 ![zai-usage terminal screenshot](docs/screenshot.png)
 
-Single-file Bun/TypeScript, zero dependencies. Talks to four undocumented Z.ai endpoints — three monitor endpoints plus the platform billing API — with your GLM Coding Plan API key.
+Single-file Bun/TypeScript, zero dependencies. Talks to six undocumented Z.ai endpoints — monitor usage, reset cards, Credits Packs, and the platform billing API — with your GLM Coding Plan API key.
 
 ## Install
 
@@ -40,32 +40,76 @@ Docs site: **https://logicinczo.github.io/zai-usage/** (overview + full guide �
 ## Usage
 
 ```text
-Z.AI GLM Coding Plan — PRO · as of 12 Sept, 09:17 UTC
-5-HOUR QUOTA [#########-----------]  47% · resets Sat, 12 Sept, 11:30 UTC (in 2h 13m)
+Z.AI GLM Coding Plan — PRO · V3 credits · as of 12 Sept, 09:17 UTC
+5-HOUR CREDITS [#########-----------]  47% · 5,640/12,000 credits used · resets Sat, 12 Sept, 11:30 UTC (in 2h 13m) · off-peak (½ credit rate)
 
 MODEL USAGE  (5h quota window · rolling windows · current month · UTC+8 · tokens with % share)
 +---------------+--------------+-------------+--------------+--------------+--------------+---------------+
 | model         |     5h Quota |        Hour |    Day (24h) |    Week (7d) |  Month (30d) | Current month |
 +---------------+--------------+-------------+--------------+--------------+--------------+---------------+
-| GLM-5.3-Flash | 156.00M  76% | 51.00M  75% |   1.47B  76% |   7.72B  71% |  55.10B  82% |   17.20B  76% |
-| GLM-5-Turbo   |  29.80M  14% |  9.93M  15% | 275.00M  14% |   1.54B  14% |   6.05B   9% |    3.22B  14% |
-| GLM-5.3       |  14.50M   7% |  4.69M   7% | 138.00M   7% |   1.31B  12% |   5.25B   8% |    1.61B   7% |
-| GLM-5.2       |   5.03M   2% |  1.67M   2% |  46.70M   2% | 257.00M   2% |   1.00B   1% |  547.00M   2% |
-| GLM-4.7       |  522.0K   0% | 313.0K   0% |   5.00M   0% |  49.00M   0% | 195.00M   0% |   58.60M   0% |
+| GLM-5.3-Flash | 199.50M  78% | 50.50M  78% |   1.52B  78% |  10.56B  78% |  45.11B  78% |   18.65B  78% |
+| GLM-5-Turbo   |  29.90M  12% |  7.56M  12% | 227.01M  12% |   1.58B  12% |   6.75B  12% |    2.79B  12% |
+| GLM-5.3       |  20.36M   8% |  5.15M   8% | 154.77M   8% |   1.08B   8% |   4.60B   8% |    1.90B   8% |
+| GLM-5.2       |   5.43M   2% |  1.37M   2% |  41.26M   2% | 287.28M   2% |   1.23B   2% |  507.40M   2% |
+| GLM-4.7       |  814.0K   0% | 206.0K   0% |   6.19M   0% |  43.10M   0% | 184.08M   0% |   76.10M   0% |
 +---------------+--------------+-------------+--------------+--------------+--------------+---------------+
-| TOTAL tokens  |      198.00M |      64.90M |        1.86B |       10.40B |       64.90B |        21.70B |
+| TOTAL tokens  |      256.00M |      64.79M |        1.95B |       13.55B |       57.87B |        23.93B |
 +---------------+--------------+-------------+--------------+--------------+--------------+---------------+
 | TOTAL calls   |           95 |          33 |          889 |        4,801 |       32,040 |        10,419 |
 +---------------+--------------+-------------+--------------+--------------+--------------+---------------+
 
 QUOTA
-  5-hour quota        47% · resets Sat, 12 Sept, 11:30 UTC (in 2h 13m)
-  Monthly tool calls  38% (38/100, 62 left) · resets Tue, 29 Sept, 03:44 UTC (in 16d 18h)
+  5-hour credits          47% (5,640/12,000 credits, 6,360 left) · resets Sat, 12 Sept, 11:30 UTC (in 2h 13m)
+  weekly credits          31% (18,600/60,000 credits, 41,400 left) · resets Wed, 16 Sept, 20:17 UTC (in 4d 11h)
+  Monthly MCP calls       38% (38/100 calls, 62 left) · resets Tue, 29 Sept, 03:44 UTC (in 16d 18h)
+
+CREDITS PACKS  (boosterPack · PERSONAL)
+  8,400 credits left (14%) · 1 pack · nearest expiry 11 Oct, 09:17 UTC (in 29d 0h)
+  buy: 10.0K $59 · 30.0K $169 · 70.0K $369
 
 RESET PACKS  (customer-package-reset · PERSONAL)
   5-hour resets:  3 available · nearest expiry 07 Nov, 15:59 UTC (in 56d 6h) · 1 used/expired
   weekly resets:  2 available · nearest expiry 07 Nov, 15:59 UTC (in 56d 6h)
   last 5h auto-reset: 10 Sept, 22:02 UTC (1d 11h ago)
+```
+
+A **V3 (credit-based) plan** renders credits instead of tokens: `5-hour credits` and
+`weekly credits`, each with used/total/left and its reset time. Legacy V1/V2 plans
+keep their `TOKENS_LIMIT` wording — the CLI reads the row type, not the plan name.
+
+### `credits` — Credits Packs (v0.9.0)
+
+Credits Packs are Z.ai's top-up product (`boosterPack`): extra credits that
+activate automatically once plan credits run out, personal plans only, max 3
+touches per calendar month, 2-month validity.
+
+```bash
+zai-usage credits          # balance, active + expired packs, purchasable sizes
+zai-usage packs --json     # alias, machine-readable
+```
+
+```text
+CREDITS PACKS  (boosterPack · PERSONAL)
+  8,400 credits left (14%) · 1 pack · nearest expiry 11 Oct, 09:17 UTC (in 29d 0h)
+
+ACTIVE PACKS
++------------------+---------------+--------+-------------------+
+| pack             |    used/total | status | expiry            |
++------------------+---------------+--------+-------------------+
+| 30k credits pack | 21,600/30,000 | in use | 11 Oct, 09:17 UTC |
++------------------+---------------+--------+-------------------+
+
+HISTORY
++------------------+---------------+---------+-------------------+
+| pack             |    used/total | status  | expiry            |
++------------------+---------------+---------+-------------------+
+| 10k credits pack | 10,000/10,000 | expired | 11 Aug, 01:00 UTC |
++------------------+---------------+---------+-------------------+
+
+BUY  (max 3 per calendar month · personal plans only)
+    10.0K credits    $59  valid 2 months
+    30.0K credits   $169  valid 2 months
+    70.0K credits   $369  valid 2 months
 ```
 
 ### Billing (list-price insights)
@@ -237,20 +281,21 @@ plan deduction) — chart real spend and "what this would cost retail" side by s
 ### Tests
 
 ```bash
-bun test        # 46 unit tests — no API key needed (pure functions + demo fixtures)
+bun test        # 68 unit tests — no API key needed (pure functions + demo fixtures)
 ```
 
 ## What it reports
 
 | Section | Contents |
 | --- | --- |
-| 5-HOUR QUOTA | Token quota percentage with progress bar, reset time, and a peak-window hint (GLM-5.3 burns 3× quota 14:00–18:00 UTC+8 Mon–Fri) |
+| 5-HOUR QUOTA / CREDITS | 5-hour window percentage with progress bar, used/total/left, reset time, and the peak/off-peak credit rate hint (peak = Mon–Fri 14:00–18:00 UTC+8; off-peak costs 50% credits) |
 | MODEL USAGE | Tokens and % share per model across the current 5-hour quota window plus Hour / 24h / 7d / 30d / current-month rolling windows |
-| QUOTA | 5-hour + monthly tool-call limits, usage detail per tool (search-prime, web-reader, zread), reset times |
-| RESET PACKS | Purchased quota-reset packs: available count, nearest expiry, last auto-reset |
+| QUOTA | 5-hour + weekly credit windows (V3) or token windows (V1/V2), plus monthly MCP tool-call limits with per-tool detail (search-prime, web-reader, zread) |
+| RESET PACKS | Purchased quota-reset cards: available count, nearest expiry, last auto-reset |
+| CREDITS PACKS | Top-up credit balance, active/expired packs, nearest expiry, purchasable sizes and monthly limit (personal plans) |
 | PRICES | Price table learned from your own ledger (last-seen costPrice per model × token-type) |
 | ESTIMATE | Cost a hypothetical workload (--in/--cache/--out, K/M/B suffixes) at learned list prices |
-| RUNWAY | Burn-rate projections: 5h window, monthly tool calls |
+| RUNWAY | Burn-rate projections: 5h credits, weekly credits, monthly tool calls |
 | COMPARE | Two accounts side by side (Lite vs Pro) via --key2-env |
 | EXPORT | Raw billing ledger as CSV or JSONL (feeds DuckDB) |
 | BILL | Day-level billing ledger: list-price spend, actually billed vs plan-covered, input/cache/output token split, prompt-cache savings, blended cost per 1M tokens, peak day, month-over-month, per-day bars + per-model table |
@@ -259,9 +304,12 @@ bun test        # 46 unit tests — no API key needed (pure functions + demo fix
 
 | Endpoint | Used for |
 | --- | --- |
-| `GET /api/monitor/usage/quota/limit` | plan level, 5-hour token %, monthly tool-call counters |
+| `GET /api/monitor/usage/quota/limit` | plan level, 5-hour + weekly windows (`CREDIT_LIMIT` on V3, `TOKENS_LIMIT` on V1/V2), monthly tool-call counters |
 | `GET /api/monitor/usage/model-usage?startTime=&endTime=` | per-model tokens/calls in a time span (intraday precision — the `5h Quota` column queries `nextResetTime − 5h → now`) |
-| `GET /api/biz/customer-package-reset/list?targetType=PERSONAL` | reset-pack inventory |
+| `GET /api/biz/customer-package-reset/list?targetType=PERSONAL` | reset-card inventory (`TEAM` for team plans) |
+| `GET /api/biz/boosterPack/usage/remaining` | Credits Pack balance: total credits left, pack counts, nearest expiry |
+| `GET /api/biz/boosterPack/products` | purchasable Credits Pack sizes, prices, monthly purchase limit |
+| `GET /api/biz/boosterPack/orders?tab=ACTIVE\|HISTORY` | Credits Pack purchase history with used/total quota and validity |
 | `GET /api/platform-charge-zai/bill/day?customerId=&billingPeriod=YYYY-MM&pageNum=&pageSize=` | day-level billing records; `customerId` auto-discovered from the reset-pack endpoint; paginated (100 rows/page) |
 
 Auth: `Authorization: Bearer <api-key>` — the same key Z.ai issues for the GLM Coding Plan.
@@ -272,7 +320,9 @@ Auth: `Authorization: Bearer <api-key>` — the same key Z.ai issues for the GLM
 - `model-usage` rejects spans longer than **31 days** — chunk longer ranges yourself.
 - Granularity is auto: spans ≤ 48 h return hourly buckets, longer spans daily.
 - `granularity` and bucket labels are server-controlled; the CLI infers bucket width from the span.
-- The 5-hour window is a rolling quota, not a fixed window; reset packs add manual resets.
+- The 5-hour window is a rolling quota, not a fixed window; reset cards add manual resets.
+- V3 plans (credit-based, since 2026-07-30) report `CREDIT_LIMIT` rows; older plans report `TOKENS_LIMIT`. Both use unit 3 = 5-hour, unit 6 = weekly.
+- Off-peak usage costs 50% credits; peak is Mon–Fri 14:00–18:00 UTC+8.
 - Bill rows are per **(day, model, token-type)** — INPUT / CACHE / OUTPUT price separately; tool products (web-reader, search) bill per `time` unit.
 - The ledger reports list prices; rows covered by a coding-plan package show ~$0 actually billed. `bill` therefore reports list value + how much of it the plan/cache absorbed. Amounts are in the account's billing currency (USD on api.z.ai).
 

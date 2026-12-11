@@ -22,6 +22,7 @@
 <p><strong>Contents:</strong>
 <a href="#setup">Setup</a> ·
 <a href="#quota">quota (default)</a> ·
+<a href="#credits">credits</a> ·
 <a href="#usage">usage</a> ·
 <a href="#review">week / month</a> ·
 <a href="#bill">bill</a> ·
@@ -40,8 +41,8 @@
 <p>The CLI reads your API key from <code>GLM_API_KEY</code>, <code>ZAI_API_KEY</code>, or <code>Z_AI_API_KEY</code> — the same key the GLM Coding Plan endpoint uses. Add <code>--demo</code> to any mode for deterministic sample output with a frozen clock (2026-09-12); no key needed.</p>
 
 <h2 id="quota">quota — the default mode</h2>
-<pre class="out"><code>Z.AI GLM Coding Plan — PRO · as of 12 Sept, 09:17 UTC
-5-HOUR QUOTA [#########-----------]  47% · resets Sat, 12 Sept, 11:30 UTC (in 2h 13m)
+<pre class="out"><code>Z.AI GLM Coding Plan — PRO · V3 credits · as of 12 Sept, 09:17 UTC
+5-HOUR CREDITS [#########-----------]  47% · 5,640/12,000 credits used · resets Sat, 12 Sept, 11:30 UTC (in 2h 13m)
 
 MODEL USAGE  (5h quota window · rolling windows · current month · UTC+8 · tokens with % share)
 +---------------+--------------+-------------+--------------+
@@ -56,13 +57,22 @@ MODEL USAGE  (5h quota window · rolling windows · current month · UTC+8 · to
 +---------------+--------------+-------------+--------------+
 
 QUOTA
-  5-hour quota        47% · resets Sat, 12 Sept, 11:30 UTC (in 2h 13m)
-  Monthly tool calls  38% (38/100, 62 left) · resets Tue, 29 Sept, 03:44 UTC
+  5-hour credits      47% (5,640/12,000 credits, 6,360 left) · resets Sat, 12 Sept, 11:30 UTC (in 2h 13m)
+  weekly credits      31% (18,600/60,000 credits, 41,400 left) · resets Wed, 16 Sept, 20:17 UTC
+  Monthly MCP calls   38% (38/100 calls, 62 left) · resets Tue, 29 Sept, 03:44 UTC
+
+CREDITS PACKS  (boosterPack · PERSONAL)
+  8,400 credits left (14%) · 1 pack · nearest expiry 11 Oct, 09:17 UTC
 
 RESET PACKS  (customer-package-reset · PERSONAL)
   5-hour resets:  3 available · nearest expiry 07 Nov, 15:59 UTC · 1 used/expired
   weekly resets:  2 available · nearest expiry 07 Nov, 15:59 UTC</code></pre>
 <p>The per-model matrix gives six windows side by side: the current 5-hour quota window (via <code>nextResetTime</code>), Hour, 24h, 7d, 30d, and the current UTC+8 calendar month. All timestamps are Asia/Shanghai (UTC+8) because that is how Z.ai buckets them; display converts to your local timezone (<code>TZ</code> / <code>--tz Asia/Kolkata</code>).</p>
+
+<h2 id="credits">credits — Credits Packs</h2>
+<p>V3 plans draw on plan credits first, then on any active Credits Pack (Z.ai's <code>boosterPack</code>: 10k / 30k / 70k, 2-month validity, personal plans only, max 3 purchases per calendar month). Balance, pack count, nearest expiry and the purchasable sizes all come from the same console endpoints the Usage page uses.</p>
+<pre><code>zai-usage credits          # balance + active/history packs + sizes
+zai-usage packs --json     # alias, machine-readable</code></pre>
 
 <h2 id="usage">usage — model matrix only</h2>
 <pre><code>zai-usage usage            # all windows
@@ -175,9 +185,10 @@ zai-usage check --window monthly-tools --min 50 --json</code></pre>
 <table>
   <thead><tr><th>Endpoint</th><th>Used for</th></tr></thead>
   <tbody>
-    <tr><td><code>GET /api/monitor/usage/quota/limit</code></td><td>plan level, 5-hour token %, monthly tool-call %, reset times</td></tr>
+    <tr><td><code>GET /api/monitor/usage/quota/limit</code></td><td>plan level, 5-hour/weekly credit % (V3) or token % (V1/V2), monthly tool-call %, reset times</td></tr>
     <tr><td><code>GET /api/monitor/usage/model-usage</code></td><td>per-model tokens/calls per window (span limited to 30d)</td></tr>
     <tr><td><code>GET /api/biz/customer-package-reset/list?targetType=PERSONAL</code></td><td>reset packs + <strong>customerId</strong> (auto-discovery for billing)</td></tr>
+    <tr><td><code>GET /api/biz/boosterPack/usage/remaining</code> · <code>/products</code> · <code>/orders?tab=ACTIVE|HISTORY</code></td><td>Credits Pack balance, purchasable sizes, active + expired packs</td></tr>
     <tr><td><code>GET /api/platform-charge-zai/bill/day?customerId=&amp;billingPeriod=YYYY-MM&amp;pageNum=&amp;pageSize=</code></td><td>day-level billing records; paginated at 100 rows/page</td></tr>
   </tbody>
 </table>

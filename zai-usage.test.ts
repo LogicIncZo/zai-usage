@@ -5,7 +5,9 @@ import {
   billCustomerId, extractCustomerId, prevPeriod, nextPeriod, billInsights, benefitsSummary, rowListCost, demoBillRows,
   demoRowsScaled, learnPrices,
   z8Day, spansFor, describePeriod, buildTips, demoRowsScaled,
-  perModelWindowTokens } from "./zai-usage.ts";
+  perModelWindowTokens, quotaWindows, quotaWindow, planLabel, isCreditPlan, quotaCounts,
+  creditPackState, creditPackProducts, creditPackLine, runwayDetails,
+  demoCreditPacks, demoCreditPackProducts } from "./zai-usage.ts";
 
 describe("humanTokens", () => {
   test("formats by magnitude", () => {
@@ -205,9 +207,15 @@ describe("checkDecision", () => {
     expect(d.callsLeft).toBe(62);
   });
   test("missing window reports missing", () => {
-    const d = checkDecision(limits, "weekly", 10);
+    const d = checkDecision(limits.filter((l: any) => l.unit !== 6), "weekly", 10);
     expect(d.missing).toBe(true);
     expect(d.ok).toBe(false);
+  });
+  test("credit windows expose remaining credits", () => {
+    const d = checkDecision(limits, "5h", 10);
+    expect(d.kind).toBe("credits");
+    expect(d.remaining).toBe(6360);
+    expect(checkDecision(limits, "weekly", 10).remaining).toBe(41400);
   });
   test("unknown window falls back to 5h", () => {
     expect(checkDecision(limits, "bogus", 10).left).toBe(53);
@@ -450,6 +458,74 @@ describe("v0.8 additions", () => {
   });
 });
 
+describe("v0.9: GLM Coding Plan V3 credits", () => {
+  const limits = demoQuota().data.limits;
+  test("V3 CREDIT_LIMIT rows map to 5h and weekly windows", () => {
+    const wins = quotaWindows(limits);
+    expect(wins.find((w) => w.id === "5h")?.kind).toBe("credits");
+    expect(wins.find((w) => w.id === "weekly")?.kind).toBe("credits");
+    expect(wins.find((w) => w.id === "weekly")?.total).toBe(60000);
+    expect(isCreditPlan(limits)).toBe(true);
+  });
+  test("legacy token plans still read as tokens", () => {
+    expect(quotaWindow({ unit: 3, type: "TOKENS_LIMIT", percentage: 20 }).kind).toBe("tokens");
+    expect(isCreditPlan([{ unit: 3, type: "TOKENS_LIMIT" }])).toBe(false);
+  });
+  test("percentage is derived from counts when the API omits it", () => {
+    const w = quotaWindow({ unit: 3, type: "CREDIT_LIMIT", usage: 12000, currentValue: 3000 });
+    expect(w.percentage).toBe(25);
+    expect(w.remaining).toBe(9000);
+  });
+  test("remaining is clamped from counts when reliable", () => {
+    const w = quotaWindow({ unit: 6, type: "CREDIT_LIMIT", usage: 100, currentValue: 140, remaining: 0 });
+    expect(w.remaining).toBe(0);
+    expect(w.percentage).toBe(100);
+  });
+  test("counts label the unit noun", () => {
+    const w = quotaWindow({ unit: 3, type: "CREDIT_LIMIT", usage: 12000, currentValue: 5640, remaining: 6360 });
+    expect(quotaCounts(w)).toBe("5,640/12,000 credits, 6,360 left");
+    expect(quotaCounts(w, { compact: true })).toBe("5,640/12,000 credits used");
+  });
+  test("planLabel falls back across V3 payload field names", () => {
+    expect(planLabel({ level: "pro" })).toBe("PRO");
+    expect(planLabel({ planName: "GLM Coding Max" })).toBe("MAX");
+    expect(planLabel({ packageName: "GLM Coding Lite - Yearly" })).toBe("LITE - YEARLY");
+    expect(planLabel({})).toBe("UNKNOWN");
+  });
+  test("creditPackState parses boosterPack usage/remaining", () => {
+    const st = creditPackState(demoCreditPacks().data);
+    expect(st.total).toBe(8400);
+    expect(st.packs).toBe(1);
+    expect(st.percentLeft).toBe(14);
+    expect(creditPackLine(st)).toContain("8,400 credits left (14%)");
+  });
+  test("creditPackProducts prices the purchasable packs", () => {
+    const p = creditPackProducts(demoCreditPackProducts().data);
+    expect(p).toHaveLength(3);
+    expect(p[1]).toMatchObject({ quota: 30000, price: 169, months: 2 });
+  });
+  test("empty credit pack state is safe", () => {
+    const st = creditPackState({ totalBalance: 0, totalMagnitude: 0, packageCount: 0 });
+    expect(creditPackLine(st)).toContain("none purchased");
+  });
+  test("legacy V2 token windows keep token wording", () => {
+    const w = quotaWindows([
+      { unit: 3, type: "TOKENS_LIMIT", percentage: 40, usage: 1000000, currentValue: 400000 },
+      { unit: 6, type: "TOKENS_LIMIT", percentage: 70 },
+    ]);
+    expect(w[0].kind).toBe("tokens");
+    expect(quotaCounts(w[0])).toBe("400,000/1,000,000 tokens, 600,000 left");
+    expect(w[1].used).toBeNull();
+    expect(quotaCounts(w[1])).toBe("");
+  });
+  test("runway projects V3 credit windows", () => {
+    const now = Date.parse("2026-09-12T14:47:00+05:30");
+    const r = runwayDetails(demoQuota(), demoResets(), now);
+    expect(r.find((x) => x.name === "5h window")?.used).toBe("47%");
+    expect(r.find((x) => x.name === "weekly quota")?.detail).toContain("41,400 credits left");
+  });
+});
+
 describe("mode smoke (spawn, demo)", () => {
   const run = (argv: string[]) => {
     const p = Bun.spawnSync(["bun", "zai-usage.ts", ...argv], { cwd: import.meta.dir });
@@ -463,5 +539,42 @@ describe("mode smoke (spawn, demo)", () => {
   });
   test("codingplan-benefits --demo exits 0", () => {
     expect(run(["codingplan-benefits", "--demo"]).code).toBe(0);
+  });
+  test("credits --demo lists pack balance, orders and prices", () => {
+    const r = run(["credits", "--demo"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("credits left");
+    expect(r.out).toContain("ACTIVE PACKS");
+    expect(r.out).toContain("BUY");
+  });
+  test("quota --json exposes normalized credit windows", () => {
+    const r = run(["--demo", "--json"]);
+    expect(r.code).toBe(0);
+    const d = JSON.parse(r.out);
+    expect(d.creditBased).toBe(true);
+    expect(d.limits.find((w: any) => w.id === "5h").remaining).toBe(6360);
+    expect(d.creditPacks.total).toBe(8400);
+  });
+  test("quota --json --demo exposes plan, V3 limits and credit packs", () => {
+    const r = run(["--demo", "--json"]);
+    expect(r.code).toBe(0);
+    const d = JSON.parse(r.out);
+    expect(d.plan).toBe("PRO");
+    expect(d.creditBased).toBe(true);
+    expect(d.limits.find((w: any) => w.id === "weekly").total).toBe(60000);
+    expect(d.creditPacks.total).toBe(8400);
+  });
+  test("credits --demo --json exits 0 and parses balance", () => {
+    const r = run(["credits", "--demo", "--json"]);
+    expect(r.code).toBe(0);
+    const d = JSON.parse(r.out);
+    expect(d.balance.total).toBe(8400);
+    expect(d.active[0].usedQuota).toBe(21600);
+    expect(d.products).toHaveLength(3);
+  });
+  test("VERSION matches package.json", async () => {
+    const pkg = await Bun.file(`${import.meta.dir}/package.json`).json();
+    const { VERSION } = await import("./zai-usage.ts");
+    expect(VERSION).toBe(pkg.version);
   });
 });

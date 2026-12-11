@@ -3,11 +3,19 @@ import { writeFileSync } from "node:fs";
 const KEY = process.env.GLM_API_KEY || process.env.ZAI_API_KEY || process.env.Z_AI_API_KEY;
 
 const BASE = "https://api.z.ai/api/monitor/usage";
-const RESETS_URL = "https://api.z.ai/api/biz/customer-package-reset/list?targetType=PERSONAL";
-export const VERSION = "0.8.2";
+const BOOSTER = "https://api.z.ai/api/biz/boosterPack";
+export const VERSION = "0.9.0";
 const args = process.argv.slice(2);
 const jsonOut = args.includes("--json");
 const DEMO = args.includes("--demo");
+// --team / --target TEAM: team plans report resets under targetType=TEAM
+// (Credits Packs themselves are personal-plan only).
+const TARGET_TYPE = (() => {
+  const i = args.indexOf("--target");
+  if (i > -1 && args[i + 1]) return String(args[i + 1]).toUpperCase();
+  return args.includes("--team") ? "TEAM" : "PERSONAL";
+})();
+const RESETS_URL = `https://api.z.ai/api/biz/customer-package-reset/list?targetType=${TARGET_TYPE}`;
 // Key selection: --key-env NAME reads the key from any env var (multi-key/profiles).
 export let ACTIVE_KEY: string | undefined = (() => {
   const i = args.indexOf("--key-env");
@@ -47,19 +55,64 @@ if (DEMO) {
 
 const r3 = (n: number) => Number(n.toPrecision(3));
 
+// GLM Coding Plan V3 payload: limits are CREDIT_LIMIT rows. `usage` is the
+// window's credit cap, `currentValue` the credits spent, `remaining` the rest.
 export function demoQuota(): any {
   return {
     code: 200, msg: "Operation successful", success: true,
     data: {
-      level: "PRO",
+      level: "PRO", planName: "GLM Coding Pro",
       limits: [
-        { unit: 3, type: "TOKENS_LIMIT", percentage: 47, nextResetTime: DEMO_NOW + 133 * 60_000 },
+        { unit: 3, number: 5, type: "CREDIT_LIMIT", percentage: 47, usage: 12000, currentValue: 5640, remaining: 6360,
+          nextResetTime: DEMO_NOW + 133 * 60_000 },
+        { unit: 6, number: 1, type: "CREDIT_LIMIT", percentage: 31, usage: 60000, currentValue: 18600, remaining: 41400,
+          nextResetTime: DEMO_NOW + 4 * 86_400_000 + 11 * 3_600_000 },
         { unit: 5, type: "TIME_LIMIT", percentage: 38, currentValue: 38, usage: 100, remaining: 62,
           usageDetails: [{ modelCode: "search-prime", usage: 31 }, { modelCode: "web-reader", usage: 5 }, { modelCode: "zread", usage: 2 }],
           nextResetTime: DEMO_NOW + 16 * 86_400_000 + 18 * 3_600_000 + 27 * 60_000 },
       ],
     },
   };
+}
+
+// --demo fixtures for Credits Packs (boosterPack): one active 30k pack, 8.4k left.
+export function demoCreditPacks(): any {
+  return {
+    code: 200, success: true,
+    data: {
+      remainingPercent: 14, totalBalance: 8400, totalMagnitude: 60000,
+      packageCount: 1, unusedPackCount: 1,
+      nearestExpireTime: DEMO_NOW + 29 * 86_400_000,
+    },
+  };
+}
+
+export function demoCreditPackProducts(): any {
+  return {
+    code: 200, success: true,
+    data: {
+      purchasable: true, maxPurchaseNum: 3, subscriptionVersion: "V3",
+      products: [
+        { productId: "product-demo10k", productName: "10k credits pack", salePrice: 59, quota: 10000, validityPeriod: 2, validityUnit: "month" },
+        { productId: "product-demo30k", productName: "30k credits pack", salePrice: 169, quota: 30000, validityPeriod: 2, validityUnit: "month" },
+        { productId: "product-demo70k", productName: "70k credits pack", salePrice: 369, quota: 70000, validityPeriod: 2, validityUnit: "month" },
+      ],
+    },
+  };
+}
+
+export function demoCreditPackOrders(tab: string = "ACTIVE"): any {
+  const active = [
+    { orderId: "demo-order-1", productName: "30k credits pack", totalQuota: 30000, usedQuota: 21600,
+      effectiveTime: "2026-09-02 10:12:00", expireTime: z8Stamp(new Date(DEMO_NOW + 29 * 86_400_000)),
+      inUse: true, displayStatus: null, refundable: true },
+  ];
+  const history = [
+    { orderId: "demo-order-0", productName: "10k credits pack", totalQuota: 10000, usedQuota: 10000,
+      effectiveTime: "2026-06-11 09:00:00", expireTime: "2026-08-11 09:00:00",
+      inUse: false, displayStatus: "EXPIRED", refundable: false },
+  ];
+  return { code: 200, success: true, data: tab.toUpperCase() === "HISTORY" ? history : active };
 }
 
 export function demoResets(): any {
@@ -189,19 +242,50 @@ const bold = (s: string) => c("1", s);
 const dim = (s: string) => c("2", s);
 const pctColor = (p: number, s: string) => c(p >= 80 ? "31" : p >= 50 ? "33" : "32", s);
 
+// Z.ai's monitor API rejects some clients that omit a bearer prefix, but the
+// coding-plan endpoints accept it; keep one consistent Authorization header.
+const AUTH = () => ({ Authorization: `Bearer ${ACTIVE_KEY}` });
+
+const API_HINTS: Record<number, string> = {
+  1000: "API key rejected — check GLM_API_KEY (a Coding Plan key, not a platform key).",
+  500: "This key has no GLM Coding Plan attached.",
+  1113: "Insufficient balance — the key is using platform billing, not plan credits.",
+};
+
 async function api(url: string): Promise<any> {
   if (DEMO) {
     if (url.includes("/quota/limit")) return demoQuota();
     if (url.includes("customer-package-reset")) return demoResets();
+    if (url.includes("boosterPack/usage/remaining")) return demoCreditPacks();
+    if (url.includes("boosterPack/products")) return demoCreditPackProducts();
+    if (url.includes("boosterPack/orders")) return demoCreditPackOrders(new URL(url).searchParams.get("tab") || "ACTIVE");
     return { code: 200, success: true, data: {} };
   }
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${ACTIVE_KEY}` } });
-  const body = await res.json();
-  if (!body.success) {
-    console.error(`API error (${res.status}): ${body.msg || "unknown"}`);
+  const res = await fetch(url, { headers: AUTH() });
+  let body: any;
+  try { body = await res.json(); } catch {
+    console.error(`API error (${res.status}): response was not JSON.`);
+    process.exit(1);
+  }
+  if (!body?.success) {
+    const msg = body?.msg || "unknown";
+    const hint = API_HINTS[Number(body?.code)];
+    console.error(`API error (${res.status}${body?.code ? `/${body.code}` : ""}): ${msg}${hint ? `\n  ${hint}` : ""}`);
     process.exit(1);
   }
   return body;
+}
+
+// Best-effort read for endpoints that may be unavailable on a plan/key tier
+// (e.g. Credits Packs are personal-only). Returns null instead of exiting.
+async function apiOptional(url: string): Promise<any | null> {
+  if (DEMO) return api(url);
+  try {
+    const res = await fetch(url, { headers: AUTH() });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body?.success ? body : null;
+  } catch { return null; }
 }
 
 export function fmtWhen(ms: number, tz: string, weekday = true): string {
@@ -271,7 +355,119 @@ export function renderTable(headers: string[], rows: string[][], aligns: string[
   return out.join("\n");
 }
 
-const QUOTA_LABELS: Record<number, string> = { 3: "5-hour quota", 6: "Weekly quota", 5: "Monthly tool calls" };
+// ---- quota model -----------------------------------------------------------
+// V1/V2 plans report TOKENS_LIMIT rows (token allowances). V3 (since 2026-07-30)
+// reports CREDIT_LIMIT rows where `usage` is the credit cap and `currentValue`
+// the credits spent. Legacy plans also carry a TIME_LIMIT row for monthly MCP
+// tool calls. Window identity is unit+number: 3/5 = 5-hour, 6/1 = weekly.
+export type QuotaKind = "credits" | "tokens" | "calls";
+export type QuotaWindowId = "5h" | "weekly" | "monthly-tools" | string;
+
+export interface QuotaWindow {
+  id: QuotaWindowId;
+  type: string;
+  kind: QuotaKind;
+  label: string;
+  percentage: number;
+  used: number | null;
+  total: number | null;
+  remaining: number | null;
+  nextResetTime: number | null;
+  usageDetails?: Array<{ modelCode: string; usage: number }>;
+}
+
+export function quotaKind(l: any): QuotaKind {
+  const t = String(l?.type || "").toUpperCase();
+  if (t.includes("CREDIT")) return "credits";
+  if (t.includes("TIME")) return "calls";
+  return "tokens";
+}
+
+export function quotaWindowId(l: any): QuotaWindowId {
+  const u = Number(l?.unit);
+  if (u === 3) return "5h";
+  if (u === 6) return "weekly";
+  if (u === 5) return "monthly-tools";
+  return `unit-${l?.unit ?? "?"}`;
+}
+
+export function quotaWindowLabel(l: any): string {
+  const u = Number(l?.unit);
+  if (u === 3) return "5-hour";
+  if (u === 6) return "Weekly";
+  if (u === 5) return "Monthly MCP calls";
+  return `${l?.type || "limit"} unit=${l?.unit ?? "?"}`;
+}
+
+const finiteNum = (v: any): number | null => {
+  const n = Number(v);
+  return v !== null && v !== "" && Number.isFinite(n) ? n : null;
+};
+
+// Percentage is authoritative when reported; otherwise derive it from the
+// counts so both V2 and V3 payloads render sensibly.
+export function quotaWindow(l: any): QuotaWindow {
+  const total = finiteNum(l?.usage);
+  const used = finiteNum(l?.currentValue);
+  let percentage = finiteNum(l?.percentage);
+  if (percentage == null) {
+    percentage = used != null && total != null && total > 0 ? (used / total) * 100 : 0;
+  }
+  percentage = Math.min(100, Math.max(0, percentage));
+  const remaining = finiteNum(l?.remaining) ?? (used != null && total != null ? Math.max(0, total - used) : null);
+  return {
+    id: quotaWindowId(l),
+    type: String(l?.type || ""),
+    kind: quotaKind(l),
+    label: quotaWindowLabel(l),
+    percentage: Math.round(percentage * 10) / 10,
+    used, total, remaining,
+    nextResetTime: finiteNum(l?.nextResetTime),
+    usageDetails: l?.usageDetails,
+  };
+}
+
+export function quotaWindows(limits: any[]): QuotaWindow[] {
+  return (limits || []).map(quotaWindow);
+}
+
+export function planLabel(data: any): string {
+  const raw = data?.level ?? data?.planName ?? data?.plan ?? data?.planType
+    ?? data?.plan_type ?? data?.packageName ?? data?.subscriptionName;
+  if (raw == null || raw === "") return "UNKNOWN";
+  return String(raw).replace(/^GLM[\s-]*Coding[\s-]*/i, "").toUpperCase();
+}
+
+export function isCreditPlan(limits: any[]): boolean {
+  return (limits || []).some((l) => quotaKind(l) === "credits");
+}
+
+const unitNoun = (w: QuotaWindow): string =>
+  w.kind === "credits" ? "credits" : w.kind === "calls" ? "calls" : "tokens";
+
+// Human title for a window: "5-hour credits", "weekly tokens", "Monthly MCP calls".
+export function quotaTitle(w: QuotaWindow): string {
+  if (w.id === "monthly-tools") return "Monthly MCP calls";
+  const label = w.label.toLowerCase().replace(/^5-hour$/, "5-hour");
+  return `${label} ${unitNoun(w)}`;
+}
+
+const n0 = (n: number): string => Math.round(n).toLocaleString("en-US");
+
+// "5-hour credits" / "weekly credits" / "Monthly MCP calls"
+export function quotaTitle(w: QuotaWindow): string {
+  if (w.id === "monthly-tools") return "Monthly MCP calls";
+  return `${w.label.toLowerCase()} ${unitNoun(w)}`;
+}
+
+// "5,640/12,000 credits · 6,360 left"
+export function quotaCounts(w: QuotaWindow, { compact = false } = {}): string {
+  if (w.used == null && w.total == null) return "";
+  const noun = unitNoun(w);
+  const head = `${w.used != null ? n0(w.used) : "?"}/${w.total != null ? n0(w.total) : "?"} ${noun}`;
+  if (compact) return `${head} used`;
+  return w.remaining != null ? `${head}, ${n0(w.remaining)} left` : head;
+}
 
 export function inPeakWindow(d = new Date()): boolean {
   const g = Object.fromEntries(
@@ -291,32 +487,141 @@ export function bar(pct: number, width = 20): string {
   return "#".repeat(filled) + "-".repeat(width - filled);
 }
 
+// ---- credits packs (boosterPack) ------------------------------------------
+export interface CreditPackState {
+  total: number; magnitude: number; packs: number; unused: number;
+  percentLeft: number | null; nearestExpiry: number | null;
+}
+
+export function creditPackState(d: any): CreditPackState {
+  const n = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  return {
+    total: n(d?.totalBalance),
+    magnitude: n(d?.totalMagnitude),
+    packs: n(d?.packageCount),
+    unused: n(d?.unusedPackCount),
+    percentLeft: d?.remainingPercent == null ? null : n(d.remainingPercent),
+    nearestExpiry: d?.nearestExpireTime == null ? null : n(d.nearestExpireTime) || null,
+  };
+}
+
+export function creditPackProducts(d: any): Array<{ name: string; quota: number; price: number; months: number | null }> {
+  return (d?.products || []).map((p: any) => ({
+    name: String(p.productName || p.productId || "pack"),
+    quota: Number(p.quota) || 0,
+    price: Number(p.salePrice) || 0,
+    months: p.validityUnit === "month" && Number(p.validityPeriod) ? Number(p.validityPeriod) : null,
+  }));
+}
+
+export function creditPackLine(st: CreditPackState): string {
+  if (!st.total && !st.packs) return dim("none purchased — CREDIT_LIMIT windows draw only on plan credits");
+  const pct = st.percentLeft != null ? `${st.percentLeft}%` : st.magnitude ? `${Math.round((st.total / st.magnitude) * 100)}%` : "?";
+  let line = `${n0(st.total)} credits left (${pct})`;
+  if (st.packs) line += ` · ${st.packs} pack${st.packs === 1 ? "" : "s"}${st.unused && st.unused !== st.packs ? ` (${st.unused} unused)` : ""}`;
+  if (st.nearestExpiry) line += ` · nearest expiry ${fmtIST(st.nearestExpiry, false)} ${tzShort(TZ, st.nearestExpiry)} (${rel(st.nearestExpiry)})`;
+  return line;
+}
+
+async function fetchBooster() {
+  const [remaining, products, active] = await Promise.all([
+    apiOptional(`${BOOSTER}/usage/remaining`),
+    apiOptional(`${BOOSTER}/products`),
+    apiOptional(`${BOOSTER}/orders?tab=ACTIVE`),
+  ]);
+  return {
+    state: creditPackState(remaining?.data),
+    products: products?.data ?? null,
+    orders: Array.isArray(active?.data) ? active.data : null,
+  };
+}
+
 function fiveHourBarLine(limits: any[]): string | null {
-  const l = (limits || []).find((x) => x.unit === 3);
-  if (!l) return null;
-  const peak = inPeakWindow() ? dim(" · ⚠ 3× peak burn (GLM-5.3)") : "";
-  return `${bold("5-HOUR QUOTA")} [${bar(l.percentage)}] ${pctColor(l.percentage, `${String(l.percentage).padStart(3)}%`)} · resets ${resetAt(l.nextResetTime)}${peak}`;
+  const w = quotaWindows(limits).find((x) => x.id === "5h");
+  if (!w) return null;
+  const name = w.kind === "credits" ? "5-HOUR CREDITS" : w.kind === "tokens" ? "5-HOUR QUOTA" : "5-HOUR WINDOW";
+  const counts = quotaCounts(w, { compact: true });
+  const rate = inPeakWindow()
+    ? dim(" · peak hours (full credit rate)")
+    : dim(w.kind === "credits" ? " · off-peak (½ credit rate)" : " · off-peak");
+  const reset = w.nextResetTime ? ` · resets ${resetAt(w.nextResetTime)}` : "";
+  return `${bold(name)} [${bar(w.percentage)}] ${pctColor(w.percentage, `${String(Math.round(w.percentage)).padStart(3)}%`)}${counts ? dim(` · ${counts}`) : ""}${reset}${rate}`;
 }
 
 async function getQuota() {
-  const body = await api(`${BASE}/quota/limit`);
-  if (jsonOut) { console.log(JSON.stringify(body, null, 2)); process.exit(0); }
-  console.log(`Plan: ${body.data.level?.toUpperCase() || "unknown"}`);
-  const fhl = fiveHourBarLine(body.data.limits);
+  const [body, booster] = await Promise.all([api(`${BASE}/quota/limit`), fetchBooster()]);
+  const windows = quotaWindows(body.data?.limits);
+  const plan = planLabel(body.data);
+  if (jsonOut) {
+    console.log(JSON.stringify({
+      fetchedAt: new Date().toISOString(),
+      plan,
+      creditBased: isCreditPlan(body.data?.limits),
+      limits: windows,
+      creditPacks: { ...booster.state, products: creditPackProducts(booster.products), active: booster.orders },
+      raw: body.data,
+    }, null, 2));
+    process.exit(0);
+  }
+  console.log(`Plan: ${plan}${isCreditPlan(body.data?.limits) ? dim(" (V3 credits)") : ""}`);
+  const fhl = fiveHourBarLine(body.data?.limits);
   if (fhl) console.log(fhl);
-  for (const l of body.data.limits || []) {
-    const label = QUOTA_LABELS[l.unit] || `${l.type} unit=${l.unit}`;
-    let line = `${label}: ${l.percentage}% used`;
-    if (l.currentValue !== undefined && l.usage !== undefined) {
-      line += ` (${l.currentValue}/${l.usage} calls`;
-      if (l.remaining !== undefined) line += `, ${l.remaining} left`;
-      line += ")";
-      if (l.usageDetails?.length) {
-        line += " — " + l.usageDetails.map((d: any) => `${d.modelCode}: ${d.usage}`).join(", ");
-      }
-    }
-    line += ` · resets ${resetAt(l.nextResetTime)}`;
+  for (const w of windows) {
+    let line = `${quotaTitle(w)}: ${Math.round(w.percentage)}% used`;
+    const counts = quotaCounts(w);
+    if (counts) line += ` (${counts})`;
+    if (w.usageDetails?.length) line += " — " + w.usageDetails.map((d) => `${d.modelCode}: ${d.usage}`).join(", ");
+    if (w.nextResetTime) line += ` · resets ${resetAt(w.nextResetTime)}`;
     console.log(line);
+  }
+  if (booster.state.total || booster.state.packs) {
+    console.log(bold("CREDITS PACKS") + dim(`  (boosterPack · ${TARGET_TYPE})`));
+    console.log(`  ${creditPackLine(booster.state)}`);
+  }
+}
+
+// Full Credits Packs view: balance, active/history orders, purchasable products.
+async function getCredits() {
+  const [remaining, products, active, history] = await Promise.all([
+    apiOptional(`${BOOSTER}/usage/remaining`),
+    apiOptional(`${BOOSTER}/products`),
+    apiOptional(`${BOOSTER}/orders?tab=ACTIVE`),
+    apiOptional(`${BOOSTER}/orders?tab=HISTORY`),
+  ]);
+  const st = creditPackState(remaining?.data);
+  const act: any[] = Array.isArray(active?.data) ? active.data : [];
+  const hist: any[] = Array.isArray(history?.data) ? history.data : [];
+  const prods = creditPackProducts(products?.data);
+  if (jsonOut) {
+    console.log(JSON.stringify({ fetchedAt: new Date().toISOString(), balance: st, products: prods, active: act, history: hist }, null, 2));
+    return;
+  }
+  console.log(bold("CREDITS PACKS") + dim(`  (boosterPack · ${TARGET_TYPE})`));
+  if (!remaining && !products) {
+    console.log(dim("  not available for this key/plan (Credits Packs are personal-plan only)."));
+    return;
+  }
+  console.log(`  ${creditPackLine(st)}`);
+  console.log("");
+  const fmtOrder = (o: any) => {
+    const used = Number(o.usedQuota) || 0, total = Number(o.totalQuota) || 0;
+    const exp = o.expireTime ? parseZ8(String(o.expireTime)).getTime() : null;
+    const status = o.inUse ? "in use" : o.displayStatus ? String(o.displayStatus).toLowerCase() : exp && exp < Date.now() ? "expired" : "valid";
+    return [String(o.productName || o.orderId || "pack"), `${n0(used)}/${n0(total)}`, status,
+      exp ? `${fmtIST(exp, false)} ${tzShort(TZ, exp)}` : "-"];
+  };
+  console.log(bold("ACTIVE PACKS"));
+  if (act.length) console.log(renderTable(["pack", "used/total", "status", "expiry"], act.map(fmtOrder), ["l", "r", "l", "l"]));
+  else console.log(dim("  none — plan credits are your only allowance right now"));
+  if (hist.length) {
+    console.log("");
+    console.log(bold("HISTORY"));
+    console.log(renderTable(["pack", "used/total", "status", "expiry"], hist.map(fmtOrder), ["l", "r", "l", "l"]));
+  }
+  if (prods.length) {
+    console.log("");
+    console.log(bold("BUY") + dim(`  (max ${products?.data?.maxPurchaseNum ?? "—"} per calendar month · personal plans only)`));
+    for (const p of prods) console.log(`  ${humanTokens(p.quota).padStart(7)} credits  ${`$${p.price}`.padStart(5)}${p.months ? dim(`  valid ${p.months} months`) : ""}`);
   }
 }
 
@@ -405,8 +710,9 @@ async function getSummary() {
       spec === "calMonth" ? startOfMonthUTC8(now) : new Date(now.getTime() - (spec as number) * 3600_000),
     ] as [string, Date]),
   ];
-  const [resets, ...usages] = await Promise.all([
+  const [resets, booster, ...usages] = await Promise.all([
     api(RESETS_URL),
+    fetchBooster(),
     ...winDefs.map(([, start]) => fetchModelUsage(z8Stamp(start), z8Stamp(now))),
   ]);
 
@@ -414,14 +720,17 @@ async function getSummary() {
     console.log(JSON.stringify({
       fetchedAt: now.toISOString(),
       fiveHourWindow: { start: fiveStart.toISOString(), end: now.toISOString() },
+      plan: planLabel(quota.data),
       quota: quota.data,
+      limits: quotaWindows(quota.data?.limits),
       resetPacks: resets.data,
+      creditPacks: booster.state,
       windows: Object.fromEntries(winDefs.map(([label], i) => [label, usages[i]])),
     }, null, 2));
     process.exit(0);
   }
 
-  console.log(bold(`Z.AI GLM Coding Plan — ${quota.data.level?.toUpperCase() || "?"} · as of ${fmtIST(now.getTime(), false)} ${tzShort(TZ, now.getTime())}`));
+  console.log(bold(`Z.AI GLM Coding Plan — ${planLabel(quota.data)}${isCreditPlan(quota.data?.limits) ? " · V3 credits" : ""} · as of ${fmtIST(now.getTime(), false)} ${tzShort(TZ, now.getTime())}`));
   const fhl = fiveHourBarLine(quota.data.limits);
   if (fhl) console.log(fhl);
   console.log("");
@@ -455,15 +764,20 @@ async function getSummary() {
 
   // Quota section
   console.log(bold("QUOTA"));
-  for (const l of quota.data.limits || []) {
-    const label = (QUOTA_LABELS[l.unit] || `${l.type} unit=${l.unit}`).padEnd(18);
-    let detail = "";
-    if (l.currentValue !== undefined && l.usage !== undefined) {
-      detail = ` (${l.currentValue}/${l.usage}${l.remaining !== undefined ? `, ${l.remaining} left` : ""})`;
-    }
-    console.log(`  ${label} ${pctColor(l.percentage, `${String(l.percentage).padStart(3)}%`)}${dim(detail)} · resets ${resetAt(l.nextResetTime)}`);
+  for (const w of quotaWindows(quota.data?.limits)) {
+    const label = quotaTitle(w).padEnd(22);
+    const detail = quotaCounts(w);
+    const reset = w.nextResetTime ? ` · resets ${resetAt(w.nextResetTime)}` : "";
+    console.log(`  ${label} ${pctColor(w.percentage, `${String(Math.round(w.percentage)).padStart(3)}%`)}${detail ? dim(` (${detail})`) : ""}${reset}`);
   }
   console.log("");
+  if (booster.state.total || booster.state.packs) {
+    console.log(bold("CREDITS PACKS") + dim(`  (boosterPack · ${TARGET_TYPE})`));
+    console.log(`  ${creditPackLine(booster.state)}`);
+    const buyLine = creditPackProducts(booster.products);
+    if (buyLine.length) console.log(dim(`  buy: ${buyLine.map((p) => `${humanTokens(p.quota)} $${p.price}`).join(" · ")}`));
+    console.log("");
+  }
 
   // Reset packs section
   const rd = resets.data || {};
@@ -476,7 +790,7 @@ async function getSummary() {
     if (expired.length) s += dim(` · ${expired.length} used/expired`);
     return s;
   };
-  console.log(bold("RESET PACKS") + dim("  (customer-package-reset · PERSONAL)"));
+  console.log(bold("RESET PACKS") + dim(`  (customer-package-reset · ${TARGET_TYPE})`));
   console.log(`  5-hour resets:  ${fmtPack(rd.fiveHourResets)}`);
   console.log(`  weekly resets:  ${fmtPack(rd.weekResets)}`);
   const last5 = rd.lastFiveHourResetTime ? parseZ8(rd.lastFiveHourResetTime) : null;
@@ -848,7 +1162,7 @@ export function buildTips(
 
   // 2. Peak-window burn (48h hourly sample)
   if (ctx.peak && ctx.peak.share >= 0.3 && ctx.peak.sampleTokens > 1e7) {
-    push("🌙", `${pctS(ctx.peak.share)} of the last 7d tokens burned in peak window (14:00–18:00 UTC+8 Mon–Fri) — GLM-5.3 costs 3× quota then, flash 1.2×; shift batch jobs off-peak.`);
+    push("🌙", `${pctS(ctx.peak.share)} of the last 7d tokens burned in peak window (14:00–18:00 UTC+8 Mon–Fri) — peak charges the full credit rate; off-peak is half. Shift batch jobs off-peak.`);
   }
 
   // 3. Cache-share drop
@@ -1259,13 +1573,17 @@ export function etaHours(pctUsed: number, hoursInto: number, windowHours: number
 }
 
 export function runwayDetails(quota: any, resets: any, now = Date.now()): Array<{ name: string; used: string; detail: string; risk: "ok" | "warn" }> {
-  const limits = quota?.data?.limits || [];
+  const wins = quotaWindows(quota?.data?.limits);
   const rd = resets?.data || {};
   const out: Array<{ name: string; used: string; detail: string; risk: "ok" | "warn" }> = [];
-  const f5 = limits.find((l: any) => l.unit === 3);
+  const leftTxt = (w: QuotaWindow): string =>
+    w.remaining != null ? ` · ${n0(w.remaining)} ${unitNoun(w)} left` : "";
+  const resetTxt = (w: QuotaWindow): string => (w.nextResetTime ? ` · resets ${rel(w.nextResetTime)}` : "");
+
+  const f5 = wins.find((w) => w.id === "5h");
   if (f5) {
-    const pct = Number(f5.percentage) || 0;
-    const leftH = Number(f5.nextResetTime) ? Math.max(0, (Number(f5.nextResetTime) - now) / 3_600_000) : null;
+    const pct = f5.percentage;
+    const leftH = f5.nextResetTime ? Math.max(0, (f5.nextResetTime - now) / 3_600_000) : null;
     const last = rd.lastFiveHourResetTime ? parseZ8(rd.lastFiveHourResetTime).getTime() : null;
     const into = leftH != null
       ? Math.min(5, Math.max(0.25, 5 - leftH))
@@ -1275,25 +1593,42 @@ export function runwayDetails(quota: any, resets: any, now = Date.now()): Array<
       : eta <= 0.02 ? "exhausted — waiting on reset"
       : leftH != null && eta >= leftH ? "lasts the window"
       : `100% in ~${eta.toFixed(1)}h at this pace`;
-    out.push({ name: "5h window", used: `${pct}%`, detail: `${etaTxt} · resets ${rel(Number(f5.nextResetTime))}`, risk: eta != null && eta <= 1 && (leftH == null || eta < leftH) ? "warn" : "ok" });
+    out.push({
+      name: "5h window", used: `${pct}%`,
+      detail: `${etaTxt}${leftTxt(f5)}${resetTxt(f5)}`,
+      risk: eta != null && eta <= 1 && (leftH == null || eta < leftH) ? "warn" : "ok",
+    });
   }
-  const wk = limits.find((l: any) => l.unit === 6);
+
+  const wk = wins.find((w) => w.id === "weekly");
   if (wk) {
-    const pct = Number(wk.percentage) || 0;
+    const pct = wk.percentage;
     const last = rd.lastWeekResetTime ? parseZ8(rd.lastWeekResetTime).getTime() : null;
-    const daysInto = last ? Math.min(7, Math.max(0.5, (now - last) / 86_400_000)) : 3.5;
-    const daysLeft = Math.max(0, (Number(wk.nextResetTime) - now) / 86_400_000);
+    const daysLeft = wk.nextResetTime != null ? Math.max(0, (wk.nextResetTime - now) / 86_400_000) : null;
+    const daysInto = last ? Math.min(7, Math.max(0.5, (now - last) / 86_400_000))
+      : daysLeft != null ? Math.min(7, Math.max(0.5, 7 - daysLeft)) : 3.5;
     const daily = pct / daysInto;
     const dte = daily > 0 ? (100 - pct) / daily : null;
-    const verdict = dte == null ? "no burn detected" : dte < daysLeft ? `exhausts in ~${dte.toFixed(1)}d (${(daysLeft - dte).toFixed(1)}d dry)` : "lasts the cycle";
-    out.push({ name: "weekly quota", used: `${pct}%`, detail: `${verdict} · resets ${rel(Number(wk.nextResetTime))}`, risk: dte != null && dte < daysLeft ? "warn" : "ok" });
+    const verdict = dte == null ? "no burn detected"
+      : daysLeft == null ? `exhausts in ~${dte.toFixed(1)}d at this pace`
+      : dte < daysLeft ? `exhausts in ~${dte.toFixed(1)}d (${(daysLeft - dte).toFixed(1)}d dry)` : "lasts the cycle";
+    out.push({
+      name: "weekly quota", used: `${pct}%`,
+      detail: `${verdict}${leftTxt(wk)}${resetTxt(wk)}`,
+      risk: dte != null && daysLeft != null && dte < daysLeft ? "warn" : "ok",
+    });
   }
-  const tools = limits.find((l: any) => l.unit === 5);
+
+  const tools = wins.find((w) => w.id === "monthly-tools");
   if (tools) {
-    const total = Number(tools.usage) || 0, used = Number(tools.currentValue) || 0;
-    const daysLeft = Math.max(0, (Number(tools.nextResetTime) - now) / 86_400_000);
+    const total = tools.total ?? 0, used = tools.used ?? 0;
+    const daysLeft = tools.nextResetTime != null ? Math.max(0, (tools.nextResetTime - now) / 86_400_000) : 30;
     const projected = Math.round((used / Math.max(1, 30 - daysLeft)) * 30);
-    out.push({ name: "monthly tools", used: `${used}/${total}`, detail: daysLeft > 0 ? `pace ~${projected}/${total} by reset (${daysLeft.toFixed(0)}d left)` : "reset due", risk: total > 0 && projected >= total ? "warn" : "ok" });
+    out.push({
+      name: "monthly tools", used: `${n0(used)}/${n0(total)}`,
+      detail: daysLeft > 0 ? `pace ~${n0(projected)}/${n0(total)} by reset (${daysLeft.toFixed(0)}d left)` : "reset due",
+      risk: total > 0 && projected >= total ? "warn" : "ok",
+    });
   }
   return out;
 }
@@ -1354,8 +1689,8 @@ export function printHelp(): void {
 Usage: zai-usage [mode] [flags]
 
 Modes:
-  (default)            quota: 5-hour progress bar + monthly tool calls, reset times
-  summary              model usage matrix + quota + reset packs
+  (default)            quota: 5-hour bar, all credit/token windows, credits-pack balance
+  summary              model usage matrix + quota + credits packs + reset packs
   usage [YYYY-MM-DD]   hour-by-hour model usage (default: today, UTC+8)
   usage --from "..." --to "..."   arbitrary range (max 31 days)
   check                agent gate: exit 0 if quota left >= --min%, 1 if low, 2 if error
@@ -1370,6 +1705,7 @@ Modes:
   prices               learned list-price table (model × token type, from your ledger)
   estimate             pre-flight cost: --in N --cache N --out N --time N --model M
   runway               burn-rate projections: when 5h / weekly / tool quotas run dry
+  credits              Credits Packs (alias: packs): balance, active/history orders, prices
   export               normalized ledger: --csv (default) | --jsonl, --out FILE
   compare              lifetime benefits across two keys (--key2-env NAME)
 
@@ -1383,25 +1719,36 @@ Flags:
   --period YYYY-MM     export: single month instead of full history
   --color              force ANSI color even when piped
   --tz <IANA zone>     display timezone (default: system local, or TZ env)
-  --window <name>      check window: 5h | monthly-tools | weekly (default: 5h)
+  --window <name>      check window: 5h | weekly | monthly-tools (default: 5h)
   --min <pct>          check threshold, percent left required (default: 10)
+  --team               Team plan: reset cards use targetType=TEAM
+  --target <PERSONAL|TEAM>  explicit reset-card target type
   --version            print version
   --help               this text
 
-Endpoints: api/monitor/usage, api/biz/customer-package-reset, api/platform-charge-zai/bill/day.
+Endpoints: api/monitor/usage, api/biz/customer-package-reset, api/biz/boosterPack,
+           api/platform-charge-zai/bill/day.
+Plan shapes: legacy token windows (V1/V2) and credit windows (V3) both supported.
 Key: GLM_API_KEY (or ZAI_API_KEY / Z_AI_API_KEY) environment variable.
 API protocol times are UTC+8; display times follow --tz / TZ.
 Repo: https://github.com/LogicIncZo/zai-usage`);
 }
 
-export const CHECK_WINDOWS: Record<string, number> = { "5h": 3, "monthly-tools": 5, "weekly": 6 };
+export const CHECK_WINDOWS: Record<string, string> = { "5h": "5h", "monthly-tools": "monthly-tools", "weekly": "weekly" };
 
 export function checkDecision(limits: any[], window: string, minPctLeft: number) {
-  const unit = CHECK_WINDOWS[window] ?? 3;
-  const l = (limits || []).find((x) => x.unit === unit);
-  if (!l) return { ok: false, missing: true, window, left: 0, used: 0, callsLeft: undefined as number | undefined, nextResetTime: undefined as number | undefined };
-  const left = Math.max(0, 100 - (l.percentage ?? 0));
-  return { ok: left >= minPctLeft, missing: false, window, left, used: l.percentage ?? 0, callsLeft: l.remaining as number | undefined, nextResetTime: l.nextResetTime as number | undefined };
+  const win = quotaWindows(limits).find((w) => w.id === (CHECK_WINDOWS[window] ?? "5h"));
+  if (!win) return {
+    ok: false, missing: true, window, left: 0, used: 0, kind: "tokens" as QuotaKind,
+    remaining: undefined as number | undefined, callsLeft: undefined as number | undefined,
+    nextResetTime: undefined as number | undefined,
+  };
+  const left = Math.max(0, 100 - win.percentage);
+  return {
+    ok: left >= minPctLeft, missing: false, window: win.id, left, used: win.percentage,
+    kind: win.kind, remaining: win.remaining ?? undefined, callsLeft: win.remaining ?? undefined,
+    nextResetTime: win.nextResetTime ?? undefined,
+  };
 }
 
 async function runCheck() {
@@ -1409,19 +1756,33 @@ async function runCheck() {
   const window = winIdx > -1 ? args[winIdx + 1] : "5h";
   const minIdx = args.indexOf("--min");
   const min = minIdx > -1 ? Number(args[minIdx + 1]) : 10;
-  const body = await api(`${BASE}/quota/limit`);
+  let body: any;
+  if (DEMO) body = demoQuota();
+  else {
+    const res = await fetch(`${BASE}/quota/limit`, { headers: AUTH() });
+    try { body = await res.json(); } catch { body = null; }
+    if (!body?.success) {
+      const hint = API_HINTS[Number(body?.code)];
+      console.error(`API error (${res.status}${body?.code ? `/${body.code}` : ""}): ${body?.msg || "request failed"}${hint ? `\n  ${hint}` : ""}`);
+      process.exit(2);
+    }
+  }
   const d = checkDecision(body.data.limits || [], window, Number.isFinite(min) ? min : 10);
+  const unit = d.kind === "credits" ? "credits" : d.kind === "calls" ? "calls" : "tokens";
   if (jsonOut) {
     console.log(JSON.stringify({
       ok: d.ok, missing: d.missing, window: d.window, used: d.used, left: d.left,
-      callsLeft: d.callsLeft ?? null,
+      kind: d.kind, remaining: d.remaining ?? null, callsLeft: d.callsLeft ?? null,
       resetsInMin: d.nextResetTime ? Math.round((d.nextResetTime - Date.now()) / 60_000) : null,
     }, null, 2));
   } else if (d.missing) {
     console.log(`UNKNOWN ${d.window}: window not reported by API`);
   } else {
-    const detail = window === "monthly-tools" ? `${d.callsLeft} calls left` : `resets ${resetAt(d.nextResetTime!)}`;
-    console.log(`${d.ok ? "OK" : "LOW"} ${d.window}: ${d.left}% left (${detail})`);
+    const detail = d.kind === "calls"
+      ? `${d.remaining ?? "?"} calls left`
+      : `resets ${d.nextResetTime != null ? resetAt(d.nextResetTime) : "unknown"}`;
+    const leftTxt = d.kind === "calls" ? "" : ` · ${d.remaining != null ? n0(d.remaining) : "?"} ${unit} left`;
+    console.log(`${d.ok ? "OK" : "LOW"} ${d.window}: ${d.left}% left${leftTxt} (${detail})`);
   }
   if (d.missing) process.exit(2);
   process.exit(d.ok ? 0 : 1);
@@ -1450,6 +1811,8 @@ export async function main() {
     await getEstimate();
   } else if (args[0] === "runway") {
     await getRunway();
+  } else if (args[0] === "credits" || args[0] === "packs") {
+    await getCredits();
   } else if (args[0] === "export") {
     await getExport();
   } else if (args[0] === "compare") {
