@@ -7,7 +7,7 @@ import {
   z8Day, spansFor, describePeriod, buildTips, demoRowsScaled,
   perModelWindowTokens, quotaWindows, quotaWindow, planLabel, isCreditPlan, quotaCounts,
   creditPackState, creditPackProducts, creditPackLine, runwayDetails,
-  demoCreditPacks, demoCreditPackProducts,
+  demoCreditPacks, demoCreditPackProducts, windowBarLine, quotaTitle,
   cleanKey, parseSemver, isNewerVersion, updateCheckFresh, extractSourceVersion,
   updateNotice, updateCachePath } from "./zai-usage.ts";
 
@@ -556,6 +556,32 @@ describe("self-update CLI", () => {
   });
 });
 
+describe("window bars", () => {
+  const creditPlan = demoQuota().data.limits;
+  test("credits plan renders 5-hour and weekly bars with counts", () => {
+    const w5 = quotaWindows(creditPlan).find((w) => w.id === "5h")!;
+    const ww = quotaWindows(creditPlan).find((w) => w.id === "weekly")!;
+    expect(windowBarLine(w5)).toContain("5-HOUR CREDITS");
+    expect(windowBarLine(w5)).toContain("5,640/12,000 credits used");
+    expect(windowBarLine(ww)).toContain("WEEKLY CREDITS");
+    expect(windowBarLine(ww)).toContain("18,600/60,000 credits used");
+  });
+  test("legacy token plan says QUOTA and never invents counts", () => {
+    const limits = [
+      { type: "TIME_LIMIT", unit: 5, number: 1, usage: 100, currentValue: 0, remaining: 100, percentage: 0, nextResetTime: 1798305034998 },
+      { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 12 },
+      { type: "TOKENS_LIMIT", unit: 6, number: 1, percentage: 40, nextResetTime: 1797527434999 },
+    ];
+    const five = quotaWindows(limits).find((w) => w.id === "5h")!;
+    const weekly = quotaWindows(limits).find((w) => w.id === "weekly")!;
+    expect(quotaTitle(five)).toBe("5-hour tokens");
+    expect(windowBarLine(five)).toContain("5-HOUR QUOTA");
+    expect(windowBarLine(five)).not.toContain("credits used");
+    expect(windowBarLine(weekly)).toContain("WEEKLY QUOTA");
+    expect(windowBarLine(weekly)).toContain("40%");
+  });
+});
+
 describe("mode smoke (spawn, demo)", () => {
   const run = (argv: string[]) => {
     const p = Bun.spawnSync(["bun", "zai-usage.ts", ...argv], { cwd: import.meta.dir });
@@ -569,6 +595,16 @@ describe("mode smoke (spawn, demo)", () => {
   });
   test("codingplan-benefits --demo exits 0", () => {
     expect(run(["codingplan-benefits", "--demo"]).code).toBe(0);
+  });
+  test("--update --check reports a fake newer release without installing", () => {
+    const p = Bun.spawnSync(["bun", "zai-usage.ts", "--update", "--check", "--json"], {
+      cwd: import.meta.dir,
+      env: { ...process.env, ZAI_USAGE_LATEST_VERSION: "9.9.9", XDG_CACHE_HOME: "/tmp/zai-usage-test-cache" },
+    });
+    expect(p.exitCode).toBe(0);
+    const d = JSON.parse(p.stdout.toString());
+    expect(d.updateAvailable).toBe(true);
+    expect(d.latest).toBe("9.9.9");
   });
   test("credits --demo lists pack balance, orders and prices", () => {
     const r = run(["credits", "--demo"]);

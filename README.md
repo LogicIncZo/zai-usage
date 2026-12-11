@@ -322,7 +322,7 @@ plan deduction) — chart real spend and "what this would cost retail" side by s
 ### Tests
 
 ```bash
-bun test        # 68 unit tests — no API key needed (pure functions + demo fixtures)
+bun test        # 84 unit tests — no API key needed (pure functions + demo fixtures)
 ```
 
 ## What it reports

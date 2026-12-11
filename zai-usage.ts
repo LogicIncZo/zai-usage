@@ -474,12 +474,6 @@ export function quotaTitle(w: QuotaWindow): string {
 
 const n0 = (n: number): string => Math.round(n).toLocaleString("en-US");
 
-// "5-hour credits" / "weekly credits" / "Monthly MCP calls"
-export function quotaTitle(w: QuotaWindow): string {
-  if (w.id === "monthly-tools") return "Monthly MCP calls";
-  return `${w.label.toLowerCase()} ${unitNoun(w)}`;
-}
-
 // "5,640/12,000 credits · 6,360 left"
 export function quotaCounts(w: QuotaWindow, { compact = false } = {}): string {
   if (w.used == null && w.total == null) return "";
@@ -556,10 +550,12 @@ async function fetchBooster() {
   };
 }
 
-function fiveHourBarLine(limits: any[]): string | null {
-  const w = quotaWindows(limits).find((x) => x.id === "5h");
-  if (!w) return null;
-  const name = w.kind === "credits" ? "5-HOUR CREDITS" : w.kind === "tokens" ? "5-HOUR QUOTA" : "5-HOUR WINDOW";
+export function windowBarLine(w: QuotaWindow): string {
+  const name = w.kind === "credits"
+    ? (w.id === "weekly" ? "WEEKLY CREDITS" : "5-HOUR CREDITS")
+    : w.kind === "tokens"
+      ? (w.id === "weekly" ? "WEEKLY QUOTA" : "5-HOUR QUOTA")
+      : (w.id === "weekly" ? "WEEKLY WINDOW" : "5-HOUR WINDOW");
   const counts = quotaCounts(w, { compact: true });
   const rate = inPeakWindow()
     ? dim(w.kind === "credits" ? " · peak (full credit rate)" : " · peak hours")
@@ -584,9 +580,8 @@ async function getQuota() {
     process.exit(0);
   }
   console.log(`Plan: ${plan}${isCreditPlan(body.data?.limits) ? dim(" (V3 credits)") : ""}`);
-  const fhl = fiveHourBarLine(body.data?.limits);
-  if (fhl) console.log(fhl);
-  for (const w of windows) {
+  for (const w of windows.filter((x) => x.kind !== "calls")) console.log(windowBarLine(w));
+  for (const w of windows.filter((x) => x.kind === "calls")) {
     let line = `${quotaTitle(w)}: ${Math.round(w.percentage)}% used`;
     const counts = quotaCounts(w);
     if (counts) line += ` (${counts})`;
