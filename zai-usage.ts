@@ -15,7 +15,7 @@ const KEY = cleanKey(KEY_SOURCE ? process.env[KEY_SOURCE] : undefined);
 
 const BASE = "https://api.z.ai/api/monitor/usage";
 const BOOSTER = "https://api.z.ai/api/biz/boosterPack";
-export const VERSION = "0.9.2";
+export const VERSION = "0.9.3";
 const args = process.argv.slice(2);
 const jsonOut = args.includes("--json");
 const DEMO = args.includes("--demo");
@@ -42,6 +42,20 @@ export let ACTIVE_KEY: string | undefined = (() => {
   if (i > -1 && args[i + 1]) return cleanKey(process.env[args[i + 1]]);
   return KEY;
 })();
+
+const KEY_ENV_EXPLICIT = args.includes("--key-env");
+// Every other candidate key in the environment, cleaned and de-duplicated.
+// A stale GLM_API_KEY next to a valid ZAI_API_KEY is a common setup, so the
+// client rotates on an auth failure instead of failing the whole run.
+export function keyCandidates(env: NodeJS.ProcessEnv = process.env): Array<{ name: string; key: string }> {
+  const out: Array<{ name: string; key: string }> = [];
+  for (const n of ["GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"]) {
+    const key = cleanKey(env[n]);
+    if (key && !out.some((c) => c.key === key)) out.push({ name: n, key });
+  }
+  return out;
+}
+const TRIED = new Set<string>();
 
 // Display timezone: --tz <IANA zone> wins, else system local, else UTC.
 // (The Z.ai API itself always speaks UTC+8 — that is protocol, not presentation.)
@@ -266,11 +280,72 @@ const pctColor = (p: number, s: string) => c(p >= 80 ? "31" : p >= 50 ? "33" : "
 // coding-plan endpoints accept it; keep one consistent Authorization header.
 const AUTH = () => ({ Authorization: `Bearer ${ACTIVE_KEY}` });
 
+const AUTH_FAIL_CODES = new Set([401, 403, 500, 1000]);
+
 const API_HINTS: Record<number, string> = {
   1000: `API key rejected — check ${ACTIVE_SOURCE || KEY_SOURCE || "GLM_API_KEY"} (must be a Coding Plan key, not a platform key).`,
   500: "This key has no GLM Coding Plan attached.",
   1113: "Insufficient balance — the key is using platform billing, not plan credits.",
 };
+
+// Probe candidate keys once, serially, before any parallel work starts: a
+// stale GLM_API_KEY next to a valid ZAI_API_KEY is a common setup, and picking
+// the good one up front keeps parallel boosters from fighting over ACTIVE_KEY.
+export async function ensureWorkingKey(): Promise<void> {
+  if (DEMO || KEY_ENV_EXPLICIT || !ACTIVE_KEY) return;
+  const cands = keyCandidates();
+  if (cands.length < 2) return; // one key: let the first real request judge it
+  for (const cand of cands) {
+    const res = await fetch(`${BASE}/quota/limit`, { headers: { Authorization: `Bearer ${cand.key}` } });
+    let body: any = null;
+    try { body = await res.json(); } catch { /* keep null */ }
+    const code = Number(body?.code);
+    if (body?.success || !AUTH_FAIL_CODES.has(code) && res.status !== 401 && res.status !== 403) {
+      if (cand.name !== ACTIVE_SOURCE) {
+        console.error(dim(`  ${ACTIVE_SOURCE} rejected — using ${cand.name}`));
+        ACTIVE_SOURCE = cand.name;
+      }
+      ACTIVE_KEY = cand.key;
+      return;
+    }
+    TRIED.add(cand.key);
+  }
+  // No candidate worked; leave ACTIVE_KEY as-is so the normal error path reports it.
+}
+
+// One request, rotating to another candidate key when the active one is
+// rejected (code 401/403/1000) or has no plan attached (500). Returns the last body.
+async function apiFetch(url: string, opts: { quiet?: boolean } = {}): Promise<{ status: number; body: any; raw: string; rotatedFrom?: string }> {
+  const rejected: string[] = [];
+  for (;;) {
+    const res = await fetch(url, { headers: AUTH() });
+    const raw = await res.text();
+    let body: any = null;
+    try { body = JSON.parse(raw); } catch { /* non-JSON */ }
+    const code = Number(body?.code);
+    const authFail = AUTH_FAIL_CODES.has(code) || res.status === 401 || res.status === 403;
+    if (!authFail || body?.success) {
+      if (rejected.length && !opts.quiet) {
+        console.error(dim(`  ${rejected.join(", ")} rejected — using ${ACTIVE_SOURCE}`));
+      }
+      if (!body?.success && !opts.quiet) {
+        console.error(`API error (${res.status}${body?.code ? `/${body.code}` : ""}): ${body?.msg || "response was not JSON"}${API_HINTS[code] ? `\n  ${API_HINTS[code]}` : ""}`);
+      }
+      return { status: res.status, body, raw, rotatedFrom: rejected.at(-1) };
+    }
+    const next = KEY_ENV_EXPLICIT ? undefined : keyCandidates().find((c) => !TRIED.has(c.key) && c.key !== ACTIVE_KEY);
+    if (!next) {
+      if (!opts.quiet) {
+        console.error(`API error (${res.status}${body?.code ? `/${body.code}` : ""}): ${body?.msg || "unknown"}${API_HINTS[code] ? `\n  ${API_HINTS[code]}` : ""}`);
+      }
+      return { status: res.status, body, raw };
+    }
+    TRIED.add(ACTIVE_KEY!);
+    rejected.push(ACTIVE_SOURCE || "key");
+    ACTIVE_KEY = next.key;
+    ACTIVE_SOURCE = next.name;
+  }
+}
 
 async function api(url: string): Promise<any> {
   if (DEMO) {
@@ -281,16 +356,9 @@ async function api(url: string): Promise<any> {
     if (url.includes("boosterPack/orders")) return demoCreditPackOrders(new URL(url).searchParams.get("tab") || "ACTIVE");
     return { code: 200, success: true, data: {} };
   }
-  const res = await fetch(url, { headers: AUTH() });
-  let body: any;
-  try { body = await res.json(); } catch {
-    console.error(`API error (${res.status}): response was not JSON.`);
-    process.exit(1);
-  }
+  const { body } = await apiFetch(url);
   if (!body?.success) {
-    const msg = body?.msg || "unknown";
-    const hint = API_HINTS[Number(body?.code)];
-    console.error(`API error (${res.status}${body?.code ? `/${body.code}` : ""}): ${msg}${hint ? `\n  ${hint}` : ""}`);
+    if (!body) console.error(`API error: no JSON from ${url}`);
     process.exit(1);
   }
   return body;
@@ -301,9 +369,7 @@ async function api(url: string): Promise<any> {
 async function apiOptional(url: string): Promise<any | null> {
   if (DEMO) return api(url);
   try {
-    const res = await fetch(url, { headers: AUTH() });
-    if (!res.ok) return null;
-    const body = await res.json();
+    const { body } = await apiFetch(url, { quiet: true });
     return body?.success ? body : null;
   } catch { return null; }
 }
@@ -478,7 +544,9 @@ const n0 = (n: number): string => Math.round(n).toLocaleString("en-US");
 export function quotaCounts(w: QuotaWindow, { compact = false } = {}): string {
   if (w.used == null && w.total == null) return "";
   const noun = unitNoun(w);
-  const head = `${w.used != null ? n0(w.used) : "?"}/${w.total != null ? n0(w.total) : "?"} ${noun}`;
+  // Some plans (LITE) report only a percentage for the 5-hour window.
+  if (w.total == null) return `${n0(w.used ?? 0)} ${noun} used`;
+  const head = `${w.used != null ? n0(w.used) : "0"}/${n0(w.total)} ${noun}`;
   if (compact) return `${head} used`;
   return w.remaining != null ? `${head}, ${n0(w.remaining)} left` : head;
 }
@@ -746,7 +814,7 @@ async function getSummary() {
   }
 
   console.log(bold(`Z.AI GLM Coding Plan — ${planLabel(quota.data)}${isCreditPlan(quota.data?.limits) ? " · V3 credits" : ""} · as of ${fmtIST(now.getTime(), false)} ${tzShort(TZ, now.getTime())}`));
-  const fhl = fiveHourBarLine(quota.data.limits);
+  const fhl = windowBarLine(quotaWindows(quota.data.limits)[0] ?? null) || null;
   if (fhl) console.log(fhl);
   console.log("");
 
@@ -955,8 +1023,8 @@ async function getBill() {
       apiUsage: Math.round(Number(r.apiUsage) * 0.72),
     }));
   } else {
-    const res = await fetch(RESETS_URL, { headers: { Authorization: `Bearer ${ACTIVE_KEY}` } });
-    customerId = extractCustomerId(await res.text());
+    const { raw: resetsRaw } = await apiFetch(RESETS_URL);
+    customerId = extractCustomerId(resetsRaw);
     if (customerId == null) {
       console.error("Could not discover customerId from customer-package-reset/list — cannot call bill/day.");
       process.exit(1);
@@ -1060,8 +1128,8 @@ async function gatherBenefits(since: string): Promise<{ customerId: string | nul
     for (const [m, f] of Object.entries(scale)) rowsByMonth.set(m, demoRowsScaled(m, f));
     perMonth = [...rowsByMonth].map(([period, rows]) => ({ period, insights: billInsights(rows, period) }));
   } else {
-    const res = await fetch(RESETS_URL, { headers: { Authorization: `Bearer ${ACTIVE_KEY}` } });
-    customerId = extractCustomerId(await res.text());
+    const { raw: resetsRaw } = await apiFetch(RESETS_URL);
+    customerId = extractCustomerId(resetsRaw);
     if (customerId == null) {
       console.error("Could not discover customerId from customer-package-reset/list — cannot scan billing history.");
       process.exit(1);
@@ -1370,8 +1438,8 @@ async function getInsights(kind: Kind) {
     packs = demoResets();
     quota = demoQuota();
   } else {
-    const res = await fetch(RESETS_URL, { headers: { Authorization: `Bearer ${ACTIVE_KEY}` } });
-    customerId = extractCustomerId(await res.text());
+    const { raw: resetsRaw } = await apiFetch(RESETS_URL);
+    customerId = extractCustomerId(resetsRaw);
     if (customerId == null) {
       console.error("Could not discover customerId from customer-package-reset/list.");
       process.exit(1);
@@ -1560,8 +1628,8 @@ async function getExport() {
   let rows: any[];
   if (pi > -1 && /^\d{4}-\d{2}$/.test(args[pi + 1] || "")) {
     rows = DEMO ? demoRowsScaled(args[pi + 1], 1) : await collectBill(await (async () => {
-      const res = await fetch(RESETS_URL, { headers: { Authorization: `Bearer ${ACTIVE_KEY}` } });
-      const id = extractCustomerId(await res.text());
+      const { raw: resetsRaw } = await apiFetch(RESETS_URL);
+      const id = extractCustomerId(resetsRaw);
       if (id == null) { console.error("Could not discover customerId."); process.exit(1); }
       return id;
     })(), args[pi + 1]);
@@ -1778,13 +1846,9 @@ async function runCheck() {
   let body: any;
   if (DEMO) body = demoQuota();
   else {
-    const res = await fetch(`${BASE}/quota/limit`, { headers: AUTH() });
-    try { body = await res.json(); } catch { body = null; }
-    if (!body?.success) {
-      const hint = API_HINTS[Number(body?.code)];
-      console.error(`API error (${res.status}${body?.code ? `/${body.code}` : ""}): ${body?.msg || "request failed"}${hint ? `\n  ${hint}` : ""}`);
-      process.exit(2);
-    }
+    const r = await apiFetch(`${BASE}/quota/limit`);
+    body = r.body;
+    if (!body?.success) process.exit(2);
   }
   const d = checkDecision(body.data.limits || [], window, Number.isFinite(min) ? min : 10);
   const unit = d.kind === "credits" ? "credits" : d.kind === "calls" ? "calls" : "tokens";
@@ -1799,8 +1863,8 @@ async function runCheck() {
   } else {
     const detail = d.kind === "calls"
       ? `${d.remaining ?? "?"} calls left`
-      : `resets ${d.nextResetTime != null ? resetAt(d.nextResetTime) : "unknown"}`;
-    const leftTxt = d.kind === "calls" ? "" : ` · ${d.remaining != null ? n0(d.remaining) : "?"} ${unit} left`;
+      : d.nextResetTime != null ? `resets ${resetAt(d.nextResetTime)}` : "no reset reported";
+    const leftTxt = d.kind === "calls" || d.remaining == null ? "" : ` · ${n0(d.remaining)} ${unit} left`;
     console.log(`${d.ok ? "OK" : "LOW"} ${d.window}: ${d.left}% left${leftTxt} (${detail})`);
   }
   if (d.missing) process.exit(2);
@@ -1890,7 +1954,8 @@ async function checkForUpdate(): Promise<UpdateCheck | null> {
   const cached = readUpdateCache();
   if (cached && updateCheckFresh(cached.checkedAt)) return cached;
   const fresh = await fetchLatestRelease();
-  if (fresh) writeUpdateCache(fresh);
+  // Never persist a version injected for tests/CI: it would poison the real cache.
+  if (fresh && !process.env.ZAI_USAGE_LATEST_VERSION) writeUpdateCache(fresh);
   return fresh;
 }
 
@@ -1977,6 +2042,9 @@ async function runUpdate(checkOnly: boolean): Promise<number> {
 async function maybeSelfUpdate(): Promise<void> {
   if (NO_UPDATE_CHECK || DEMO || jsonOut || EXPLICIT_OPTS) return;
   if (process.env.CI) return; // never rewrite the binary under CI
+  // A git checkout is the developer's copy: `git pull` is the update path, and
+  // nagging there is pure noise. npm/bun installs get the notice (not applied).
+  if (insideGitCheckout(currentScriptPath())) return;
   const cached = readUpdateCache();
   let info = cached && updateCheckFresh(cached.checkedAt) ? cached : null;
   if (!info) {
@@ -2000,6 +2068,7 @@ export async function main() {
     process.exit(await runUpdate(args.includes("--check")));
   }
   await maybeSelfUpdate();
+  await ensureWorkingKey();
   if (!ACTIVE_KEY && !DEMO) {
     console.error("No API key found. Set GLM_API_KEY (Settings > Advanced), or use --demo for a keyless tour.");
     process.exit(1);

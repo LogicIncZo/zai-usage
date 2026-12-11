@@ -8,7 +8,7 @@ import {
   perModelWindowTokens, quotaWindows, quotaWindow, planLabel, isCreditPlan, quotaCounts,
   creditPackState, creditPackProducts, creditPackLine, runwayDetails,
   demoCreditPacks, demoCreditPackProducts, windowBarLine, quotaTitle,
-  cleanKey, parseSemver, isNewerVersion, updateCheckFresh, extractSourceVersion,
+  cleanKey, keyCandidates, extractCustomerId, parseSemver, isNewerVersion, updateCheckFresh, extractSourceVersion,
   updateNotice, updateCachePath } from "./zai-usage.ts";
 
 describe("humanTokens", () => {
@@ -550,9 +550,18 @@ describe("self-update CLI", () => {
     expect(d.updateAvailable).toBe(true);
   });
   test("--update refuses to rewrite a git checkout", () => {
-    const r = run(["--update"]);
+    const r = run(["update"]);
     expect(r.code).toBe(1);
     expect(r.err).toContain("git checkout");
+  });
+  test("ordinary runs in a git checkout never nag about updates", () => {
+    const p = Bun.spawnSync(["bun", "zai-usage.ts", "credits", "--demo"], {
+      cwd: import.meta.dir,
+      env: { ...process.env, ZAI_USAGE_LATEST_VERSION: "99.0.0", XDG_CACHE_HOME: "/tmp/zai-usage-test-cache" },
+    });
+    const err = p.stderr.toString();
+    expect(err).not.toContain("is available");
+    expect(err).not.toContain("git checkout");
   });
 });
 
@@ -642,6 +651,24 @@ describe("mode smoke (spawn, demo)", () => {
     const pkg = await Bun.file(`${import.meta.dir}/package.json`).json();
     const { VERSION } = await import("./zai-usage.ts");
     expect(VERSION).toBe(pkg.version);
+  });
+});
+
+describe("key candidates", () => {
+  test("collects, cleans and de-duplicates candidate env keys", () => {
+    const env = { GLM_API_KEY: " old.key\n", ZAI_API_KEY: "\"new.key\"", Z_AI_API_KEY: "new.key" } as any;
+    expect(keyCandidates(env).map((c) => [c.name, c.key])).toEqual([
+      ["GLM_API_KEY", "old.key"], ["ZAI_API_KEY", "new.key"],
+    ]);
+  });
+});
+
+describe("customer id precision", () => {
+  test("17-digit customerId survives extraction from raw JSON", () => {
+    const raw = '{"code":200,"data":{"customerId":82331755979833874,"targetType":"PERSONAL"}}';
+    expect(extractCustomerId(raw)).toBe("82331755979833874");
+    // JSON.parse would round it; prove why we take the raw text
+    expect(String((JSON.parse(raw) as any).data.customerId)).toBe("82331755979833870");
   });
 });
 

@@ -199,7 +199,8 @@ Rules it follows:
   on stderr.
 - **Git checkouts and npm/bun installs are left alone** — it prints the right
   command instead (`git pull`, `npm i -g zai-usage@latest`).
-- **Skips** `--demo`, `--help`, `--version`, `--update`, and anything with `CI` set
+- **Skips** git checkouts entirely (the dev copy updates with `git pull`), plus
+  `--demo`, `--help`, `--version`, `--update`, and anything with `CI` set
   (the first four do their own check; CI must never have its install rewritten).
 
 Manual controls:
@@ -322,7 +323,7 @@ plan deduction) — chart real spend and "what this would cost retail" side by s
 ### Tests
 
 ```bash
-bun test        # 84 unit tests — no API key needed (pure functions + demo fixtures)
+bun test        # 87 unit tests — no API key needed (pure functions + demo fixtures)
 ```
 
 ## What it reports
@@ -364,6 +365,8 @@ Auth: `Authorization: Bearer <api-key>` — the same key Z.ai issues for the GLM
 - The 5-hour window is a rolling quota, not a fixed window; reset cards add manual resets.
 - V3 plans (credit-based, since 2026-07-30) report `CREDIT_LIMIT` rows; older plans report `TOKENS_LIMIT`. Both use unit 3 = 5-hour, unit 6 = weekly.
 - Off-peak usage costs 50% credits; peak is Mon–Fri 14:00–18:00 UTC+8.
+- Keys pasted with quotes, a trailing newline or a `Bearer ` prefix are cleaned before use. If `GLM_API_KEY` is stale but `ZAI_API_KEY` / `Z_AI_API_KEY` holds a working key, the client rotates to it and says which one it used.
+- Customer ids are 17-digit numbers above 2^53: they are read from the raw JSON, never through `JSON.parse`, or billing calls silently query the wrong account.
 - Bill rows are per **(day, model, token-type)** — INPUT / CACHE / OUTPUT price separately; tool products (web-reader, search) bill per `time` unit.
 - The ledger reports list prices; rows covered by a coding-plan package show ~$0 actually billed. `bill` therefore reports list value + how much of it the plan/cache absorbed. Amounts are in the account's billing currency (USD on api.z.ai).
 
