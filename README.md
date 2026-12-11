@@ -180,6 +180,42 @@ CODING PLAN BENEFITS  (Mar 2026 → Sep 2026 · 7 billed months)
 
 (alias: `benefits`; `--json` returns the full per-month breakdown.)
 
+### Self-update
+
+The script updates itself on start when it is a **standalone install** (a file
+literally named `zai-usage`, e.g. the `install.sh` layout). It reads the latest
+GitHub release through a 12-hour cache, spends at most 2 seconds on the network,
+and atomically replaces itself, printing one line:
+
+```text
+↑ updated 0.9.1 → 0.9.2 (/home/you/.local/bin/zai-usage); next run uses it
+```
+
+Rules it follows:
+
+- **Never blocks a run.** Offline, rate-limited, or slow GitHub → silently skip.
+- **TTY only for the rewrite.** Piped/`--json`/agent runs never fetch and are
+  never rewritten mid-pipeline; at most they reuse a cached answer for one line
+  on stderr.
+- **Git checkouts and npm/bun installs are left alone** — it prints the right
+  command instead (`git pull`, `npm i -g zai-usage@latest`).
+- **Skips** `--demo`, `--help`, `--version`, and `--update` runs (the latter does its
+  own check).
+
+Manual controls:
+
+```bash
+zai-usage --update            # check + install now
+zai-usage --update --check    # report only (exit 0 even when an update exists)
+zai-usage --update --json     # { current, latest, updateAvailable }
+zai-usage --no-update         # skip the start-up check for this run
+ZAI_USAGE_NO_UPDATE=1         # …or disable it globally for a shell/session
+```
+
+Testing hooks: `ZAI_USAGE_LATEST_VERSION` fakes the release version and
+`ZAI_USAGE_UPDATE_URL` overrides the download URL (used by the test suite and
+useful for pinning an internal mirror).
+
 ### Times & timezones
 
 - **API side (fixed):** the Z.ai monitor API interprets request ranges and bucket labels in **Asia/Shanghai (UTC+8)**. The CLI keeps bucket labels in UTC+8 and says so.

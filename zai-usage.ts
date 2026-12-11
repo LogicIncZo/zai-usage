@@ -1,13 +1,29 @@
 #!/usr/bin/env bun
-import { writeFileSync } from "node:fs";
-const KEY = process.env.GLM_API_KEY || process.env.ZAI_API_KEY || process.env.Z_AI_API_KEY;
+import { writeFileSync, readFileSync, mkdirSync, renameSync, chmodSync, realpathSync, existsSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+// Keys pasted from chat/consoles often carry quotes, a trailing newline, or a
+// "Bearer " prefix; all three make the API answer "身份验证失败" (code 1000).
+export function cleanKey(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  let k = String(raw).replace(/[\u200b\ufeff]/g, "").trim().replace(/^["']|["']$/g, "").trim();
+  k = k.replace(/^Bearer\s+/i, "").trim();
+  k = k.replace(/\s+/g, "");
+  return k || undefined;
+}
+const KEY_SOURCE = ["GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"].find((n) => cleanKey(process.env[n]));
+const KEY = cleanKey(KEY_SOURCE ? process.env[KEY_SOURCE] : undefined);
 
 const BASE = "https://api.z.ai/api/monitor/usage";
 const BOOSTER = "https://api.z.ai/api/biz/boosterPack";
-export const VERSION = "0.9.0";
+export const VERSION = "0.9.1";
 const args = process.argv.slice(2);
 const jsonOut = args.includes("--json");
 const DEMO = args.includes("--demo");
+const REPO = "LogicIncZo/zai-usage";
+const UPDATE_TTL_MS = 12 * 3_600_000;
+const UPDATE_TIMEOUT_MS = 2_000;
+const NO_UPDATE_CHECK = process.env.ZAI_USAGE_NO_UPDATE === "1" || args.includes("--no-update");
+const EXPLICIT_OPTS = args.includes("--help") || args.includes("-h") || args.includes("--version") || args.includes("-v");
 // --team / --target TEAM: team plans report resets under targetType=TEAM
 // (Credits Packs themselves are personal-plan only).
 const TARGET_TYPE = (() => {
@@ -17,9 +33,13 @@ const TARGET_TYPE = (() => {
 })();
 const RESETS_URL = `https://api.z.ai/api/biz/customer-package-reset/list?targetType=${TARGET_TYPE}`;
 // Key selection: --key-env NAME reads the key from any env var (multi-key/profiles).
+export let ACTIVE_SOURCE: string | undefined = (() => {
+  const i = args.indexOf("--key-env");
+  return i > -1 && args[i + 1] ? args[i + 1] : KEY_SOURCE;
+})();
 export let ACTIVE_KEY: string | undefined = (() => {
   const i = args.indexOf("--key-env");
-  if (i > -1 && args[i + 1]) return process.env[args[i + 1]];
+  if (i > -1 && args[i + 1]) return cleanKey(process.env[args[i + 1]]);
   return KEY;
 })();
 
@@ -247,7 +267,7 @@ const pctColor = (p: number, s: string) => c(p >= 80 ? "31" : p >= 50 ? "33" : "
 const AUTH = () => ({ Authorization: `Bearer ${ACTIVE_KEY}` });
 
 const API_HINTS: Record<number, string> = {
-  1000: "API key rejected — check GLM_API_KEY (a Coding Plan key, not a platform key).",
+  1000: `API key rejected — check ${ACTIVE_SOURCE || KEY_SOURCE || "GLM_API_KEY"} (must be a Coding Plan key, not a platform key).`,
   500: "This key has no GLM Coding Plan attached.",
   1113: "Insufficient balance — the key is using platform billing, not plan credits.",
 };
@@ -542,8 +562,8 @@ function fiveHourBarLine(limits: any[]): string | null {
   const name = w.kind === "credits" ? "5-HOUR CREDITS" : w.kind === "tokens" ? "5-HOUR QUOTA" : "5-HOUR WINDOW";
   const counts = quotaCounts(w, { compact: true });
   const rate = inPeakWindow()
-    ? dim(" · peak hours (full credit rate)")
-    : dim(w.kind === "credits" ? " · off-peak (½ credit rate)" : " · off-peak");
+    ? dim(w.kind === "credits" ? " · peak (full credit rate)" : " · peak hours")
+    : dim(w.kind === "credits" ? " · off-peak (½ credit rate)" : " · off-peak (½ rate)");
   const reset = w.nextResetTime ? ` · resets ${resetAt(w.nextResetTime)}` : "";
   return `${bold(name)} [${bar(w.percentage)}] ${pctColor(w.percentage, `${String(Math.round(w.percentage)).padStart(3)}%`)}${counts ? dim(` · ${counts}`) : ""}${reset}${rate}`;
 }
@@ -1723,6 +1743,8 @@ Flags:
   --min <pct>          check threshold, percent left required (default: 10)
   --team               Team plan: reset cards use targetType=TEAM
   --target <PERSONAL|TEAM>  explicit reset-card target type
+  --update             self-update from the latest GitHub release (--check: report only)
+  --no-update          skip the start-up update check (also ZAI_USAGE_NO_UPDATE=1)
   --version            print version
   --help               this text
 
@@ -1789,9 +1811,198 @@ async function runCheck() {
   process.exit(d.ok ? 0 : 1);
 }
 
+// ---- self-update ----------------------------------------------------------
+// On start: read a cached "latest release" (12 h TTL). On a TTY, refresh it in
+// the foreground with a short timeout. Never fetch in --json/agent runs, so
+// stdout stays clean and piped runs pay no latency.
+export interface UpdateCheck { checkedAt: number; version: string; url: string }
+
+export function parseSemver(v: string): number[] | null {
+  const m = String(v).trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)/);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+export function isNewerVersion(latest: string, current: string): boolean {
+  const a = parseSemver(latest), b = parseSemver(current);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+export function updateCheckFresh(checkedAt: number, now = Date.now()): boolean {
+  return Number.isFinite(checkedAt) && now - checkedAt < UPDATE_TTL_MS && checkedAt <= now + 60_000;
+}
+
+export function extractSourceVersion(src: string): string | null {
+  const m = src.match(/export const VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"/);
+  return m ? m[1] : null;
+}
+
+export function updateNotice(c: UpdateCheck | null, current: string): string | null {
+  if (!c || !isNewerVersion(c.version, current)) return null;
+  return `↑ zai-usage ${c.version} is available (you have ${current}) — run: zai-usage --update`;
+}
+
+export function updateCachePath(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.XDG_CACHE_HOME || (env.HOME ? join(env.HOME, ".cache") : "/tmp");
+  return join(base, "zai-usage", "update.json");
+}
+
+function readUpdateCache(): UpdateCheck | null {
+  try {
+    const d = JSON.parse(readFileSync(updateCachePath(), "utf8"));
+    if (typeof d?.checkedAt === "number" && typeof d?.version === "string" && typeof d?.url === "string") return d;
+  } catch { /* no cache */ }
+  return null;
+}
+
+function writeUpdateCache(c: UpdateCheck): void {
+  try {
+    const f = updateCachePath();
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, JSON.stringify(c) + "\n");
+  } catch { /* cache is best-effort */ }
+}
+
+async function fetchLatestRelease(): Promise<UpdateCheck | null> {
+  if (process.env.ZAI_USAGE_LATEST_VERSION && parseSemver(process.env.ZAI_USAGE_LATEST_VERSION)) {
+    const v = process.env.ZAI_USAGE_LATEST_VERSION.replace(/^v/i, "");
+    const url = process.env.ZAI_USAGE_UPDATE_URL || `https://raw.githubusercontent.com/${REPO}/v${v}/zai-usage.ts`;
+    return { checkedAt: Date.now(), version: v, url };
+  }
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+      headers: { "User-Agent": "zai-usage", Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(UPDATE_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const j: any = await res.json();
+    const tag = String(j?.tag_name || "");
+    const version = tag.replace(/^v/i, "");
+    if (!parseSemver(version)) return null;
+    return {
+      checkedAt: Date.now(),
+      version,
+      url: `https://raw.githubusercontent.com/${REPO}/${tag}/zai-usage.ts`,
+    };
+  } catch { return null; }
+}
+
+async function checkForUpdate(): Promise<UpdateCheck | null> {
+  const cached = readUpdateCache();
+  if (cached && updateCheckFresh(cached.checkedAt)) return cached;
+  const fresh = await fetchLatestRelease();
+  if (fresh) writeUpdateCache(fresh);
+  return fresh;
+}
+
+function currentScriptPath(): string {
+  try { return realpathSync(import.meta.path || process.argv[1] || ""); }
+  catch { return import.meta.path || process.argv[1] || ""; }
+}
+
+function insideGitCheckout(file: string): boolean {
+  let dir = dirname(file);
+  for (let i = 0; i < 6; i++) {
+    if (existsSync(join(dir, ".git"))) return true;
+    const up = dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return false;
+}
+
+async function applyUpdate(latest: UpdateCheck, timeoutMs: number): Promise<{ ok: boolean; error?: string; target?: string }> {
+  const target = currentScriptPath();
+  if (!target || !existsSync(target)) return { ok: false, error: "cannot locate the running script" };
+  if (insideGitCheckout(target)) {
+    return { ok: false, error: `this copy lives in a git checkout (${target}) — update with: git pull` };
+  }
+  if (/[\\/]node_modules[\\/]/.test(target)) {
+    return { ok: false, error: "installed via npm/bun — update with: npm i -g zai-usage@latest" };
+  }
+  try {
+    const res = await fetch(latest.url, {
+      headers: { "User-Agent": `zai-usage/${VERSION}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`download failed (${res.status})`);
+    const src = await res.text();
+    const got = extractSourceVersion(src);
+    if (!got || got !== latest.version) {
+      throw new Error(`downloaded file is not zai-usage ${latest.version} (found ${got ?? "no version"})`);
+    }
+    if (!isNewerVersion(got, VERSION)) throw new Error(`refusing to install ${got} over ${VERSION}`);
+    const tmp = `${target}.new-${process.pid}`;
+    writeFileSync(tmp, src);
+    chmodSync(tmp, 0o755);
+    renameSync(tmp, target);
+    return { ok: true, target };
+  } catch (e: any) {
+    try { rmSync(`${target}.new-${process.pid}`, { force: true }); } catch { /* ignore */ }
+    return { ok: false, error: e?.message || String(e) };
+  }
+}
+
+// `--update` applies the latest GitHub release over the running script.
+// `--update --check` only reports. No API key required.
+async function runUpdate(checkOnly: boolean): Promise<number> {
+  const latest = await fetchLatestRelease();
+  if (!latest) {
+    console.error("Update check failed: could not read the latest release from GitHub.");
+    return 1;
+  }
+  writeUpdateCache(latest);
+  if (jsonOut) {
+    console.log(JSON.stringify({ current: VERSION, latest: latest.version, updateAvailable: isNewerVersion(latest.version, VERSION) }, null, 2));
+    return 0;
+  }
+  if (!isNewerVersion(latest.version, VERSION)) {
+    console.log(`zai-usage ${VERSION} is up to date (latest release: ${latest.version}).`);
+    return 0;
+  }
+  console.log(`Update available: ${VERSION} → ${latest.version}`);
+  if (checkOnly) return 0;
+
+  const r = await applyUpdate(latest, 15_000);
+  if (!r.ok) {
+    console.error(`Update failed: ${r.error}`);
+    return 1;
+  }
+  console.log(`Updated ${r.target} → ${latest.version}. The next run uses it.`);
+  return 0;
+}
+
+// Start-up self-update: a cached check (12 h) or one 2 s fetch, then install in
+// place when the running file is a standalone install. Non-TTY runs only get a
+// one-line notice so agent stdout stays clean and nothing rewrites mid-pipeline.
+async function maybeSelfUpdate(): Promise<void> {
+  if (NO_UPDATE_CHECK || DEMO || jsonOut || EXPLICIT_OPTS) return;
+  const cached = readUpdateCache();
+  let info = cached && updateCheckFresh(cached.checkedAt) ? cached : null;
+  if (!info) {
+    // Only a human-facing run pays the network cost; piped/agent runs stay fast.
+    if (!process.stdout.isTTY) return;
+    info = await checkForUpdate().catch(() => null);
+  }
+  if (!info) return;
+  const notice = updateNotice(info, VERSION);
+  if (!notice) return;
+  if (!process.stdout.isTTY) { console.error(dim(notice)); return; }
+  const r = await applyUpdate(info, UPDATE_TIMEOUT_MS);
+  if (r.ok) console.error(dim(`↑ updated ${VERSION} → ${info.version} (${r.target}); next run uses it`));
+  else console.error(dim(`${notice}${r.error ? `\n  ${r.error}` : ""}`));
+}
+
 export async function main() {
   if (args.includes("--help") || args.includes("-h")) { printHelp(); return; }
   if (args.includes("--version") || args.includes("-v")) { console.log(VERSION); return; }
+  if (args.includes("--update")) {
+    process.exit(await runUpdate(args.includes("--check")));
+  }
+  await maybeSelfUpdate();
   if (!ACTIVE_KEY && !DEMO) {
     console.error("No API key found. Set GLM_API_KEY (Settings > Advanced), or use --demo for a keyless tour.");
     process.exit(1);

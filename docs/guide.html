@@ -33,6 +33,7 @@
 <a href="#compare">compare</a> ·
 <a href="#export">export</a> ·
 <a href="#check">check</a> ·
+<a href="#update">self-update</a> ·
 <a href="#privacy">AI coach &amp; privacy</a> ·
 <a href="#endpoints">API &amp; quirks</a></p>
 </nav>
@@ -170,6 +171,10 @@ zai-usage export 2026-08 --csv -o aug.csv</code></pre>
 <pre><code>zai-usage check --window 5h --min 20
 zai-usage check --window monthly-tools --min 50 --json</code></pre>
 <p>Exit <code>0</code> if the window's usage is at or above <code>--min%</code> (fine to continue), <code>1</code> if below (headroom left), <code>2</code> on API error. Built for cron/agents: "if the 5-hour window is ≥80% used, switch to local tools."</p>
+
+<h2 id="update">self-update</h2>
+<p>On start the script checks the latest GitHub release through a 12-hour cache and a 2-second network budget. If the running file is a <strong>standalone install</strong> (literally named <code>zai-usage</code>, as <code>install.sh</code> creates), it downloads the pinned tag, verifies the embedded version marker, and atomically replaces itself — one dim line, then normal output. The rewrite only happens on a TTY: piped, <code>--json</code>, and agent runs never fetch and are never rewritten mid-pipeline — at most they reuse a cached answer for one stderr line.</p>
+<p>Git checkouts (<code>git pull</code>) and npm/bun installs (<code>npm i -g zai-usage@latest</code>) are detected and left alone. <code>--update</code> applies now, <code>--update --check</code> reports only, <code>--update --json</code> returns <code>{ current, latest, updateAvailable }</code>, and <code>--no-update</code> / <code>ZAI_USAGE_NO_UPDATE=1</code> skips the start-up check.</p>
 
 <h2 id="privacy">The AI coach &amp; privacy</h2>
 <p><code>week</code> and <code>month</code> call GLM by default (that is the <code>--ai</code> default; pass <code>--no-ai</code> for rules only). The prompt is built by <code>insightsPayload()</code> and contains <strong>only aggregate metrics</strong>:</p>

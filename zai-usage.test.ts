@@ -7,7 +7,9 @@ import {
   z8Day, spansFor, describePeriod, buildTips, demoRowsScaled,
   perModelWindowTokens, quotaWindows, quotaWindow, planLabel, isCreditPlan, quotaCounts,
   creditPackState, creditPackProducts, creditPackLine, runwayDetails,
-  demoCreditPacks, demoCreditPackProducts } from "./zai-usage.ts";
+  demoCreditPacks, demoCreditPackProducts,
+  cleanKey, parseSemver, isNewerVersion, updateCheckFresh, extractSourceVersion,
+  updateNotice, updateCachePath } from "./zai-usage.ts";
 
 describe("humanTokens", () => {
   test("formats by magnitude", () => {
@@ -526,6 +528,34 @@ describe("v0.9: GLM Coding Plan V3 credits", () => {
   });
 });
 
+describe("self-update CLI", () => {
+  const run = (argv: string[]) => {
+    const p = Bun.spawnSync(["bun", "zai-usage.ts", ...argv], {
+      cwd: import.meta.dir,
+      env: { ...process.env, ZAI_USAGE_LATEST_VERSION: "99.0.0" },
+    });
+    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
+  };
+  test("--update --check reports an available release and exits 0", () => {
+    const r = run(["--update", "--check"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("Update available");
+    expect(r.out).toContain("99.0.0");
+  });
+  test("--update --json emits current/latest/updateAvailable", () => {
+    const r = run(["--update", "--json"]);
+    expect(r.code).toBe(0);
+    const d = JSON.parse(r.out);
+    expect(d.latest).toBe("99.0.0");
+    expect(d.updateAvailable).toBe(true);
+  });
+  test("--update refuses to rewrite a git checkout", () => {
+    const r = run(["--update"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("git checkout");
+  });
+});
+
 describe("mode smoke (spawn, demo)", () => {
   const run = (argv: string[]) => {
     const p = Bun.spawnSync(["bun", "zai-usage.ts", ...argv], { cwd: import.meta.dir });
@@ -576,5 +606,55 @@ describe("mode smoke (spawn, demo)", () => {
     const pkg = await Bun.file(`${import.meta.dir}/package.json`).json();
     const { VERSION } = await import("./zai-usage.ts");
     expect(VERSION).toBe(pkg.version);
+  });
+});
+
+describe("key hygiene", () => {
+  test("trims whitespace and newlines", () => {
+    expect(cleanKey("  abc123\n")).toBe("abc123");
+  });
+  test("strips surrounding quotes", () => {
+    expect(cleanKey("'abc'")).toBe("abc");
+    expect(cleanKey('"abc"')).toBe("abc");
+  });
+  test("strips a pasted Bearer prefix", () => {
+    expect(cleanKey("Bearer abc.def")).toBe("abc.def");
+  });
+  test("empty and undefined become undefined", () => {
+    expect(cleanKey("   ")).toBeUndefined();
+    expect(cleanKey(undefined)).toBeUndefined();
+  });
+});
+
+describe("self-update", () => {
+  test("parseSemver tolerates v prefix and prerelease suffixes", () => {
+    expect(parseSemver("v0.9.2")).toEqual([0, 9, 2]);
+    expect(parseSemver("1.2.3-beta.1")).toEqual([1, 2, 3]);
+    expect(parseSemver("nope")).toBeNull();
+  });
+  test("isNewerVersion compares numerically", () => {
+    expect(isNewerVersion("0.10.0", "0.9.9")).toBe(true);
+    expect(isNewerVersion("0.9.2", "0.9.2")).toBe(false);
+    expect(isNewerVersion("0.9.1", "0.9.2")).toBe(false);
+  });
+  test("updateCheckFresh honours the TTL", () => {
+    const now = 1_000_000_000_000;
+    expect(updateCheckFresh(now - 3_600_000, now)).toBe(true);
+    expect(updateCheckFresh(now - 13 * 3_600_000, now)).toBe(false);
+    expect(updateCheckFresh(now + 10 * 60_000, now)).toBe(false);
+  });
+  test("extractSourceVersion reads the embedded marker", () => {
+    expect(extractSourceVersion('#!/usr/bin/env bun\nexport const VERSION = "1.2.3";')).toBe("1.2.3");
+    expect(extractSourceVersion("export const VERSION = 'x';")).toBeNull();
+  });
+  test("updateNotice fires only when the release is newer", () => {
+    const c = { checkedAt: 1, version: "0.9.2", url: "u" };
+    expect(updateNotice(c, "0.9.1")).toContain("0.9.2");
+    expect(updateNotice(c, "0.9.2")).toBeNull();
+    expect(updateNotice(null, "0.9.1")).toBeNull();
+  });
+  test("cache path respects XDG_CACHE_HOME", () => {
+    expect(updateCachePath({ XDG_CACHE_HOME: "/tmp/x", HOME: "/home/y" })).toBe("/tmp/x/zai-usage/update.json");
+    expect(updateCachePath({ HOME: "/home/y" })).toBe("/home/y/.cache/zai-usage/update.json");
   });
 });
